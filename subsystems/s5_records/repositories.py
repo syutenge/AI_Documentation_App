@@ -119,10 +119,10 @@ def delete_chat(chat_id: int, user_id: int) -> bool:
         return True
 
 
-def add_message(chat_id: int, role: str, content: str) -> Message:
-    """Save one chat message and mark the chat as recently used."""
+def add_message(chat_id: int, role: str, content: str, document_md: str | None = None) -> Message:
+    """Save one chat message (with the AI's document, for assistant turns) and mark the chat as recently used."""
     with get_session() as session:
-        message = Message(chat_id=chat_id, role=role, content=content)
+        message = Message(chat_id=chat_id, role=role, content=content, document_md=document_md)
         session.add(message)
         chat = session.get(Chat, chat_id)
         if chat:
@@ -136,6 +136,16 @@ def list_messages(chat_id: int) -> list[Message]:
     """Return a chat's messages in the order they were sent."""
     with get_session() as session:
         return list(session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.id)))
+
+
+def latest_ai_document(chat_id: int) -> str | None:
+    """Return the most recent document the AI produced in this chat, if any."""
+    with get_session() as session:
+        return session.exec(
+            select(Message.document_md)
+            .where(Message.chat_id == chat_id, Message.document_md.is_not(None))
+            .order_by(Message.id.desc())
+        ).first()
 
 
 def documents_for_chat(chat_id: int) -> list[Document]:

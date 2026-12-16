@@ -48,10 +48,24 @@ def init_db(database_path: Path) -> Engine:
     event.listen(engine, "connect", _enable_sqlite_features)
     SQLModel.metadata.create_all(engine)
     with engine.begin() as connection:
+        _add_missing_columns(connection)
         for trigger in APPEND_ONLY_TRIGGERS:
             connection.execute(text(trigger))
     _engine = engine
     return engine
+
+
+# Columns added after the first release: (table, column, SQL type). create_all() does not add
+# columns to existing tables, so older database files are upgraded here.
+ADDED_COLUMNS = [("messages", "document_md", "TEXT")]
+
+
+def _add_missing_columns(connection) -> None:
+    """Upgrade an older database file by adding any columns introduced since it was created."""
+    for table, column, sql_type in ADDED_COLUMNS:
+        existing = {row[1] for row in connection.execute(text(f"PRAGMA table_info({table})"))}
+        if column not in existing:
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
 def close_db() -> None:

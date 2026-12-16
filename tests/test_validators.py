@@ -87,3 +87,42 @@ def test_mask_nric():
 def test_mask_nric_ignores_other_codes():
     """Similar-looking codes that are not NRICs are left alone."""
     assert mask_nric("Invoice INV12345678 and postal code 123456") == "Invoice INV12345678 and postal code 123456"
+
+
+# --- Grounding checks (dates and invented details) ---------------------------
+from datetime import date as _date
+
+from subsystems.s3_ai.validators import grounding_problems, invented_values, ungrounded_dates
+
+TODAY = _date(2026, 12, 16)  # A Wednesday.
+
+
+def test_dates_from_relative_words_are_grounded():
+    """'today', 'fri' and 'next week' resolve to real dates, so they are not flagged."""
+    doc = "Date: 16 December 2026. Chase vendor by 18 December 2026. Next meeting 23 December 2026."
+    assert ungrounded_dates(doc, ["mtg today, chase vendor by fri, next mtg same time next week"], TODAY) == []
+
+
+def test_invented_date_is_flagged():
+    """A date the user never gave (the model guessing a delivery date) is flagged."""
+    doc = "The order arrived on 30 December 2026."
+    assert ungrounded_dates(doc, ["our chairs arrived 2 weeks late"], TODAY) == ["30 December 2026"]
+
+
+def test_explicit_dates_are_grounded():
+    """Dates the user wrote in short forms ('31 Dec', '5/1') are accepted."""
+    doc = "Draft brochure by 31 December 2026. Leave on 5 January 2027."
+    assert ungrounded_dates(doc, ["brochure by 31 Dec", "leave on 5/1"], TODAY) == []
+
+
+def test_dummy_address_is_flagged_unless_user_wrote_it():
+    """Placeholder-looking addresses are flagged, but not when the user typed them."""
+    doc = "Grimoire Pte Ltd\n123 Business Street\nSingapore 123456"
+    assert invented_values(doc, ["write a letter"]) == ["123 Business Street", "Singapore 123456"]
+    assert invented_values(doc, ["our address is 123 Business Street, Singapore 123456"]) == []
+
+
+def test_grounding_problems_are_actionable():
+    """Problems tell the fix step what to replace."""
+    problems = grounding_problems("Delivered 30 December 2026 to 1 Main Street.", ["letter"], TODAY)
+    assert len(problems) == 2 and "TO BE CONFIRMED" in problems[0]

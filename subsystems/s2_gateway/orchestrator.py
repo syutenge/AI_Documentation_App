@@ -7,7 +7,16 @@ from dataclasses import dataclass, replace
 from core.config import config_problems, settings
 from core.errors import GrimoireError
 from subsystems.s2_gateway.auth import ensure_admin
-from subsystems.s3_ai.loop import DocumentSpec, GenerationRequest, LoopEvent, ResultEvent, TokenEvent, run_generation
+from subsystems.s3_ai.loop import (  # Event types are re-exported here so the interface only imports from S2.
+    DocumentSpec,
+    GenerationRequest,
+    LoopEvent,
+    ResultEvent,
+    ReviewIssue,
+    StepEvent,
+    TokenEvent,
+    run_generation,
+)
 from subsystems.s3_ai.provider import Message, get_provider
 from subsystems.s4_documents.catalog import ORGANISATION_NAME, TEMPLATES
 from subsystems.s5_records.database import init_db

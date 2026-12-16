@@ -1,4 +1,4 @@
-"""Temporary start page showing whether Grimoire is set up correctly (replaced by login in Phase 2)."""
+"""Setup check page at /status: shows whether Ollama and .env are set up correctly (no login needed)."""
 
 from nicegui import run, ui
 
@@ -6,9 +6,9 @@ from subsystems.s2_gateway.orchestrator import system_status
 
 
 def register() -> None:
-    """Register the status page at the site root."""
+    """Register the status page at /status."""
 
-    @ui.page("/")
+    @ui.page("/status", title="Grimoire - Status")
     async def status_page() -> None:
         """Show the AI and configuration status, with a button to re-check."""
         ui.label("Grimoire").classes("text-3xl font-bold")

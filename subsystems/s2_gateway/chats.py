@@ -69,15 +69,23 @@ def history_for_ai(user: CurrentUser, chat_id: int) -> list[Message]:
     return [{"role": m.role, "content": m.content} for m in repo.list_messages(chat_id)]
 
 
-def save_turn(user: CurrentUser, chat_id: int, user_message: str, assistant_reply: str,
-              title: str | None = None, template_id: str | None = None) -> None:
-    """Store one user message and the assistant's reply (NRICs masked), and update the chat's title/type."""
+def save_turn(user: CurrentUser, chat_id: int, user_message: str | None, assistant_reply: str,
+              document_md: str | None = None, title: str | None = None, template_id: str | None = None) -> None:
+    """Store one turn (NRICs masked) and update the chat's title/type. user_message is None for a regenerate."""
     _owned_chat(user, chat_id)
-    repo.add_message(chat_id, ROLE_USER_MESSAGE, mask_nric(user_message))
+    if user_message:
+        repo.add_message(chat_id, ROLE_USER_MESSAGE, mask_nric(user_message))
     if assistant_reply:
-        repo.add_message(chat_id, ROLE_ASSISTANT_MESSAGE, mask_nric(assistant_reply))
+        masked_doc = mask_nric(document_md) if document_md else None
+        repo.add_message(chat_id, ROLE_ASSISTANT_MESSAGE, mask_nric(assistant_reply), masked_doc)
     if title or template_id:
         repo.update_chat(chat_id, user.id, title=title or None, template_id=template_id)
+
+
+def latest_document(user: CurrentUser, chat_id: int) -> str | None:
+    """Return the last document the AI wrote in this chat (used when no local draft exists)."""
+    _owned_chat(user, chat_id)
+    return repo.latest_ai_document(chat_id)
 
 
 def set_chat_language(user: CurrentUser, chat_id: int, language: str) -> None:

@@ -24,7 +24,13 @@ from subsystems.s3_ai.prompts import (
     TEMPLATE_BLOCK_PROMPT,
 )
 from subsystems.s3_ai.provider import LLMProvider, Message
-from subsystems.s3_ai.validators import DocumentRules, check_document, clean_output, find_placeholders
+from subsystems.s3_ai.validators import (
+    DocumentRules,
+    check_document,
+    clean_output,
+    find_placeholders,
+    grounding_problems,
+)
 
 # Loop limits: stop fixing after this many attempts and hand remaining problems to the user.
 MAX_FIX_ATTEMPTS = 2
@@ -319,7 +325,14 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
 
     # 3 + 4. Check with code; if problems are found, ask the model to fix them (limited attempts).
     rules = DocumentRules(spec.required_headings, spec.required_patterns, request.language)
-    problems = check_document(document, rules)
+    # Everything the user has told us: a date or detail not found here was invented by the model.
+    sources = [request.user_message, request.current_document, *(m["content"] for m in request.history)]
+
+    def find_problems(text: str) -> list[str]:
+        """Run the structure checks and the grounding checks on a draft."""
+        return check_document(text, rules) + grounding_problems(text, sources, date.today())
+
+    problems = find_problems(document)
     attempt = 0
     while problems and attempt < MAX_FIX_ATTEMPTS:
         attempt += 1
@@ -331,7 +344,7 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
             else:
                 document = clean_output(item)
         yield StepEvent("fix", "done")
-        problems = check_document(document, rules)
+        problems = find_problems(document)
     yield StepEvent("check", "warning" if problems else "done", f"{len(problems)} problem(s) left" if problems else "All checks passed")
 
     # 5. Review: an independent pass looking for contradictions and invented details.

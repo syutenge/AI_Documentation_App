@@ -108,11 +108,11 @@ User request / rough notes
    Copy-Item .env.example .env
    ```
    Then open `.env` and change `ADMIN_PASSWORD` and `SESSION_SECRET`.
-6. Run the application: _TODO (entry point added in Phase 1)_
+6. Run the application:
    ```powershell
    python main.py
    ```
-7. Open the address shown in the terminal and log in with the admin account from `.env`.
+7. Open http://127.0.0.1:8080 and log in with the admin account from `.env`. If something is not set up correctly, http://127.0.0.1:8080/status shows what is missing.
 
 ## 5. Usage Examples
 

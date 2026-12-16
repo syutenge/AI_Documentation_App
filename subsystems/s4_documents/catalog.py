@@ -42,7 +42,10 @@ TEMPLATES: list[Template] = [
         description="A formal business letter to an external party (client, supplier, authority).",
         instructions=(
             "Write a formal business letter from Grimoire Pte Ltd.\n"
-            "- After the title, give the date, then the recipient's name, title, organisation and address (placeholders if unknown).\n"
+            "- Do not write Grimoire's own address: the company letterhead provides it.\n"
+            "- After the title, give today's date exactly as stated at the top of these instructions.\n"
+            "- Then the recipient's name, title, organisation and address. Use [TO BE CONFIRMED: ...] for any part the user did not give.\n"
+            "- Mention only dates the user gave (for example a delivery date); never guess one.\n"
             "- Add a bold subject line beginning 'Re:'.\n"
             "- Use 'Dear <name>,' with 'Yours sincerely,' or 'Dear Sir/Madam,' with 'Yours faithfully,'.\n"
             "- Keep it to three to five short paragraphs, then the sender's name and job title."

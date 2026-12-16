@@ -50,6 +50,8 @@ class Message(SQLModel, table=True):
     chat_id: int = Field(foreign_key="chats.id", index=True, ondelete="CASCADE")
     role: str  # "user" or "assistant"
     content: str
+    # For assistant messages: the document the AI produced in that turn (lets a draft be rebuilt).
+    document_md: str | None = None
     created_at: datetime = Field(default_factory=now)
 
 

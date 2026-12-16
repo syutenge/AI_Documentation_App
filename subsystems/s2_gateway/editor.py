@@ -1,0 +1,22 @@
+"""Editor helpers for the interface: Markdown/HTML conversion and the list of templates and languages."""
+
+from subsystems.s2_gateway.orchestrator import SUPPORTED_LANGUAGES
+from subsystems.s4_documents.catalog import TEMPLATES, get_template
+from subsystems.s4_documents.convert import html_to_markdown, markdown_to_html, sanitize_html
+
+__all__ = ["html_to_markdown", "markdown_to_html", "sanitize_html", "languages", "template_name"]
+
+
+def languages() -> list[str]:
+    """Return the document languages the user can choose from."""
+    return list(SUPPORTED_LANGUAGES)
+
+
+def template_name(template_id: str | None) -> str:
+    """Return the display name of a document type, or an empty string for a blank page."""
+    return get_template(template_id).name if template_id else ""
+
+
+def template_names() -> dict[str, str]:
+    """Return every template id with its display name."""
+    return {t.id: t.name for t in TEMPLATES}
