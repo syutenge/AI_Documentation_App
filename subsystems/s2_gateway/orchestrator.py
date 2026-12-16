@@ -6,9 +6,11 @@ from dataclasses import dataclass, replace
 
 from core.config import config_problems, settings
 from core.errors import GrimoireError
+from subsystems.s2_gateway.auth import ensure_admin
 from subsystems.s3_ai.loop import DocumentSpec, GenerationRequest, LoopEvent, ResultEvent, TokenEvent, run_generation
 from subsystems.s3_ai.provider import Message, get_provider
 from subsystems.s4_documents.catalog import ORGANISATION_NAME, TEMPLATES
+from subsystems.s5_records.database import init_db
 from subsystems.s5_records.privacy import mask_nric
 
 logger = logging.getLogger("grimoire.gateway")
@@ -37,6 +39,12 @@ class ErrorEvent:
 
 
 GatewayEvent = LoopEvent | ErrorEvent
+
+
+def startup() -> list[str]:
+    """Prepare the database and the first admin account; return messages to print in the terminal."""
+    init_db(settings.database_path)
+    return [ensure_admin()]
 
 
 def system_status() -> SystemStatus:

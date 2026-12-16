@@ -1,0 +1,76 @@
+"""SQLite connection setup, table creation and the triggers that make saved records append-only."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
+from sqlmodel import Session, SQLModel, create_engine
+
+from subsystems.s5_records import models  # noqa: F401  (registers the tables with SQLModel)
+
+# Database-level protection: finalized records can be added but never changed or deleted,
+# even by code with a bug in it. Only a document's chat link may be cleared (when its chat is deleted).
+APPEND_ONLY_TRIGGERS = [
+    """CREATE TRIGGER IF NOT EXISTS users_no_delete BEFORE DELETE ON users
+       BEGIN SELECT RAISE(ABORT, 'Users cannot be deleted; deactivate them instead'); END;""",
+    """CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON documents
+       BEGIN SELECT RAISE(ABORT, 'Finalized documents cannot be deleted'); END;""",
+    """CREATE TRIGGER IF NOT EXISTS documents_no_update
+       BEFORE UPDATE OF user_id, template_id, title, company, topic, language, created_at ON documents
+       BEGIN SELECT RAISE(ABORT, 'Finalized documents cannot be changed'); END;""",
+]
+for _table in ("document_versions", "export_files", "audit_log"):
+    APPEND_ONLY_TRIGGERS += [
+        f"""CREATE TRIGGER IF NOT EXISTS {_table}_no_update BEFORE UPDATE ON {_table}
+            BEGIN SELECT RAISE(ABORT, '{_table} records cannot be changed'); END;""",
+        f"""CREATE TRIGGER IF NOT EXISTS {_table}_no_delete BEFORE DELETE ON {_table}
+            BEGIN SELECT RAISE(ABORT, '{_table} records cannot be deleted'); END;""",
+    ]
+
+_engine: Engine | None = None
+
+
+def _enable_sqlite_features(dbapi_connection, _record) -> None:
+    """Turn on foreign keys (off by default in SQLite) and WAL mode for safer concurrent access."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
+
+
+def init_db(database_path: Path) -> Engine:
+    """Open (or create) the database file, create missing tables and install the triggers."""
+    global _engine
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{database_path}", connect_args={"check_same_thread": False})
+    event.listen(engine, "connect", _enable_sqlite_features)
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        for trigger in APPEND_ONLY_TRIGGERS:
+            connection.execute(text(trigger))
+    _engine = engine
+    return engine
+
+
+def close_db() -> None:
+    """Release the database connection pool (used by tests and on shutdown)."""
+    global _engine
+    if _engine is not None:
+        _engine.dispose()
+        _engine = None
+
+
+@contextmanager
+def get_session() -> Iterator[Session]:
+    """Open a session that commits on success and rolls back on error."""
+    if _engine is None:
+        raise RuntimeError("Database not initialised: call init_db() first.")
+    with Session(_engine, expire_on_commit=False) as session:
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
