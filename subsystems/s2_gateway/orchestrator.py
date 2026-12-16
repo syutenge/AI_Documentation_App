@@ -13,8 +13,10 @@ from subsystems.s3_ai.loop import (  # Event types are re-exported here so the i
     LoopEvent,
     ResultEvent,
     ReviewIssue,
+    ReviewReport,
     StepEvent,
     TokenEvent,
+    review_document,
     run_generation,
 )
 from subsystems.s3_ai.provider import Message, get_provider
@@ -70,7 +72,7 @@ def system_status() -> SystemStatus:
 def document_specs() -> dict[str, DocumentSpec]:
     """Convert the template catalog (S4) into the form the AI subsystem (S3) understands."""
     return {
-        t.id: DocumentSpec(t.id, t.name, t.description, t.instructions, t.required_headings, t.required_patterns)
+        t.id: DocumentSpec(t.id, t.name, t.description, t.instructions, t.required_headings, t.required_patterns, t.ready_when)
         for t in TEMPLATES
     }
 
@@ -121,3 +123,31 @@ async def generate(
 def _masked_result(result: ResultEvent) -> ResultEvent:
     """Return a copy of the result with NRIC numbers masked in the document and reply."""
     return replace(result, document=mask_nric(result.document), reply=mask_nric(result.reply))
+
+
+async def review(
+    current_document: str,
+    history: list[Message] | None = None,
+    template_id: str | None = None,
+    language: str = "English",
+) -> ReviewReport | ErrorEvent:
+    """Review the page on demand (after the user's edits); returns a report, or an ErrorEvent on failure."""
+    if not current_document.strip():
+        return ErrorEvent("The page is empty. Ask for a document first.")
+    requests = [m["content"] for m in (history or []) if m["role"] == "user"]
+    request = GenerationRequest(
+        user_message=mask_nric("\n".join(requests) or "(no request: the user wrote this document themselves)"),
+        specs=document_specs(),
+        organisation=ORGANISATION_NAME,
+        current_document=mask_nric(current_document),
+        current_template_id=template_id,
+        language=language if language in SUPPORTED_LANGUAGES else "English",
+    )
+    try:
+        return await review_document(get_provider(), request)
+    except GrimoireError as error:
+        logger.warning("Review failed: %s | %s", error.user_message, error.detail)
+        return ErrorEvent(error.user_message)
+    except Exception:  # Last-resort safety net: never crash the interface.
+        logger.exception("Unexpected error during review")
+        return ErrorEvent("Something unexpected went wrong. Please try again.")

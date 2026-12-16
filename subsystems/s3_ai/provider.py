@@ -13,6 +13,10 @@ from core.errors import AIResponseError, AIUnavailableError
 
 # Keep the model loaded in GPU memory between requests so replies start quickly.
 KEEP_ALIVE = "30m"
+# Mild penalty against repeating the same tokens; small models sometimes loop until Ollama aborts them.
+REPEAT_PENALTY = 1.1
+# Text in Ollama's error when it aborts a looping answer; such answers are worth one retry.
+REPEAT_ABORT_MARKER = "repeat limit"
 
 # Upper limit on tokens for JSON answers. Small models occasionally get stuck emitting
 # whitespace inside JSON; this makes such a run fail fast so it can be retried.
@@ -69,7 +73,7 @@ class OllamaProvider(LLMProvider):
 
     def _options(self, temperature: float) -> dict:
         """Build the model options sent with every request."""
-        return {"temperature": temperature, "num_ctx": self.num_ctx}
+        return {"temperature": temperature, "num_ctx": self.num_ctx, "repeat_penalty": REPEAT_PENALTY}
 
     def _translate_error(self, error: Exception) -> Exception:
         """Turn a low-level Ollama or network error into a Grimoire error with a clear message."""
@@ -78,6 +82,11 @@ class OllamaProvider(LLMProvider):
                 return AIUnavailableError(
                     f"Model '{self.model}' is not downloaded. Run: ollama pull {self.model}",
                     detail=str(error),
+                )
+            if REPEAT_ABORT_MARKER in str(error):
+                return AIResponseError(
+                    "The AI got stuck repeating itself. Please try again or rephrase the request.",
+                    detail=str(error), retryable=True,
                 )
             return AIResponseError("The AI model returned an error. Please try again.", detail=str(error))
         if isinstance(error, httpx.TimeoutException):

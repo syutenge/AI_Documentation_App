@@ -4,6 +4,7 @@ The loop yields events as it works so the interface can show each step live
 and stream the document onto the page while it is being written.
 """
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -36,6 +37,13 @@ from subsystems.s3_ai.validators import (
 MAX_FIX_ATTEMPTS = 2
 # Tries for each JSON step (plan, review) before giving up with an error message.
 JSON_ATTEMPTS = 2
+# Requests at least this long are always drafted, even if the planner wants to ask questions first.
+MIN_WORDS_TO_DRAFT = 12
+DRAFTED_REPLY = "I've drafted the {name}. Anything missing is marked [TO BE CONFIRMED]."
+DRAFTED_WITH_QUESTIONS_REPLY = "I've drafted the {name}. Anything missing is marked [TO BE CONFIRMED]; these details would help complete it:"
+# A streamed step that loops (Ollama aborts it) is retried once, a little warmer.
+STREAM_ATTEMPTS = 2
+RETRY_TEMPERATURE_STEP = 0.2
 
 # Temperatures per step: low for decisions and checks, a little higher for writing.
 PLAN_TEMPERATURE = 0.1
@@ -48,6 +56,11 @@ CALENDAR_DAYS = 14
 
 # Review findings containing these phrases are about known gaps, which the user already sees.
 KNOWN_GAP_MARKERS = ("to be confirmed", "known gap", "placeholder")
+# Review "issues" whose suggestion says nothing is wrong (small models sometimes report non-problems).
+NON_ISSUE_PATTERN = re.compile(
+    r"^\s*(no (issue|change|action|correction|problem)s?\b|none\b|n/?a\b|not applicable|this is (correct|acceptable)|acceptable\b)",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +76,7 @@ class DocumentSpec:
     instructions: str
     required_headings: list[str] = field(default_factory=list)
     required_patterns: list[str] = field(default_factory=list)
+    ready_when: str = ""  # The minimum facts needed before drafting (anything else becomes a placeholder).
 
 
 @dataclass(frozen=True)
@@ -128,6 +142,16 @@ class ResultEvent:
 
 
 LoopEvent = StepEvent | TokenEvent | ResultEvent
+
+
+@dataclass(frozen=True)
+class ReviewReport:
+    """Outcome of an on-demand review of the page as it is now (including the user's own edits)."""
+
+    problems: list[str]  # Found by code: missing headings, banned phrases, etc.
+    placeholders: list[str]  # [TO BE CONFIRMED] gaps still open.
+    issues: list[ReviewIssue]  # Found by the AI reviewer.
+    summary: str
 
 
 # ---------------------------------------------------------------------------
@@ -201,10 +225,11 @@ def format_calendar(today: date | None = None, days: int = CALENDAR_DAYS) -> str
 
 
 def filter_review_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:
-    """Drop review findings about known [TO BE CONFIRMED] gaps; small models report them despite instructions."""
+    """Drop review findings about known [TO BE CONFIRMED] gaps, or ones whose suggestion says nothing is wrong."""
     return [
         issue for issue in issues
         if not any(marker in f"{issue.problem} {issue.suggestion}".lower() for marker in KNOWN_GAP_MARKERS)
+        and not NON_ISSUE_PATTERN.match(issue.suggestion)
     ]
 
 
@@ -224,7 +249,10 @@ def build_house_style(spec: DocumentSpec, organisation: str, language: str) -> s
 
 def build_planner_messages(request: GenerationRequest) -> list[Message]:
     """Build the messages for the planning step."""
-    menu = "\n".join(f"- {s.id}: {s.description}" for s in request.specs.values())
+    menu = "\n".join(
+        f"- {s.id}: {s.description}" + (f" Ready to draft once it has: {s.ready_when}" if s.ready_when else "")
+        for s in request.specs.values()
+    )
     current = request.specs[request.current_template_id].name if request.current_template_id in request.specs else "none (blank page)"
     system = PLANNER_PROMPT.format(
         organisation=request.organisation, template_menu=menu, current_document_type=current
@@ -252,15 +280,21 @@ def build_fix_messages(request: GenerationRequest, spec: DocumentSpec, document:
     ]
 
 
-def build_review_messages(request: GenerationRequest, document: str) -> list[Message]:
+def build_review_messages(request: GenerationRequest, document: str, user_edited: bool = False) -> list[Message]:
     """Build the messages for the independent review step."""
     system = REVIEW_PROMPT.format(
         organisation=request.organisation, today=today_with_weekday(), calendar=format_calendar()
     )
     gaps = find_placeholders(document)
     known_gaps = "\n".join(f"- {g}" for g in gaps) if gaps else "- none"
+    edited_note = (
+        "The user may have edited the document directly, so details that appear only in the document can be "
+        "the user's own additions. Report them only if they contradict the request or each other.\n\n"
+        if user_edited else ""
+    )
     context = (
-        f"The user's request was:\n{request.user_message}\n\n"
+        edited_note
+        + f"The user's request was:\n{request.user_message}\n\n"
         f"Known gaps (do not report):\n{known_gaps}\n\n"
         f"Document to review:\n---\n{document}\n---"
     )
@@ -271,14 +305,25 @@ def build_review_messages(request: GenerationRequest, document: str) -> list[Mes
 # The loop
 # ---------------------------------------------------------------------------
 async def _stream_into(provider: LLMProvider, messages: list[Message], temperature: float, reset: bool) -> AsyncIterator[TokenEvent | str]:
-    """Stream text as TokenEvents, then yield the complete text as a final plain string."""
-    parts: list[str] = []
-    first = True
-    async for piece in provider.stream_text(messages, temperature):
-        parts.append(piece)
-        yield TokenEvent(piece, reset=reset and first)
-        first = False
-    yield "".join(parts)
+    """Stream text as TokenEvents, then yield the complete text as a final plain string.
+
+    If the model gets stuck repeating itself, the page is cleared and the step is tried once more,
+    slightly warmer so it takes a different path.
+    """
+    for attempt in range(STREAM_ATTEMPTS):
+        parts: list[str] = []
+        first = True
+        try:
+            async for piece in provider.stream_text(messages, temperature + attempt * RETRY_TEMPERATURE_STEP):
+                parts.append(piece)
+                yield TokenEvent(piece, reset=(reset or attempt > 0) and first)
+                first = False
+        except AIResponseError as error:
+            if error.retryable and attempt + 1 < STREAM_ATTEMPTS:
+                continue
+            raise
+        yield "".join(parts)
+        return
 
 
 async def run_generation(provider: LLMProvider, request: GenerationRequest) -> AsyncIterator[LoopEvent]:
@@ -301,8 +346,14 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
         return
     yield StepEvent("plan", "done", spec.name)
 
-    if not plan.ready:
-        questions = [q for q in plan.questions if q.strip()][:3]
+    questions = [q for q in plan.questions if q.strip()][:3]
+    # A detailed request always gets a draft: the small planner sometimes asks for facts it already has.
+    # Its questions are then shown as optional follow-ups, and gaps become [TO BE CONFIRMED] placeholders.
+    detailed = len(request.user_message.split()) >= MIN_WORDS_TO_DRAFT
+    reply = plan.reply
+    if not plan.ready and detailed:
+        reply = DRAFTED_WITH_QUESTIONS_REPLY.format(name=spec.name) if questions else DRAFTED_REPLY.format(name=spec.name)
+    if not plan.ready and not detailed:
         yield ResultEvent(
             reply=plan.reply,
             document=request.current_document,
@@ -354,12 +405,27 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
     yield StepEvent("review", "warning" if issues else "done", f"{len(issues)} issue(s)" if issues else "No issues")
 
     yield ResultEvent(
-        reply=plan.reply,
+        reply=reply,
         document=document,
         template_id=template_id,
         title=plan.title,
+        questions=questions if (not plan.ready and detailed) else [],
         unresolved_problems=problems,
         placeholders=find_placeholders(document),
         review_issues=issues,
         review_summary=review.summary,
     )
+
+
+async def review_document(provider: LLMProvider, request: GenerationRequest) -> ReviewReport:
+    """Check the page as it is now: code checks for structure, then the AI reviewer for content.
+
+    request.current_document is the page; request.user_message holds everything the user asked for in this chat.
+    Grounding checks are skipped because the user may have typed new details straight into the page.
+    """
+    document = request.current_document
+    spec = request.specs.get(request.current_template_id or "", request.specs["general"])
+    problems = check_document(document, DocumentRules(spec.required_headings, spec.required_patterns, request.language))
+    review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE)
+    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
+    return ReviewReport(problems=problems, placeholders=find_placeholders(document), issues=issues, summary=review.summary)

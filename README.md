@@ -20,7 +20,8 @@ Office staff spend hours turning meeting notes, emails and site observations int
 - **Chat + live document page:** chat on the left; the blank page turns into the document as the AI writes it.
 - **Messy input → structured document:** notes, transcripts or a pasted email become minutes, reports or letters.
 - **Asks follow-up questions** when key details are missing; gaps it cannot fill are marked `[TO BE CONFIRMED]`.
-- **AI Review:** a second pass flags contradictions, missing sections, wrong tone and calculation mismatches.
+- **AI Review:** a second pass flags contradictions, missing sections, wrong tone and calculation mismatches. It runs after every draft, and a **Review** button re-checks the page after your own edits.
+- **Grounding checks in code:** dates the user never gave and typical made-up details (dummy addresses, names, phone numbers) are caught and sent back to be replaced with `[TO BE CONFIRMED]`.
 - **Generation loop:** Plan → Draft → Check (code) → Fix (max 2 attempts) → Review, shown live in the interface.
 - **Templates:** general office, HR, legal (draft only), clinic, and construction contract administration (extra templates).
 - **Languages:** English, 中文, தமிழ் (beta) and Bahasa Melayu.

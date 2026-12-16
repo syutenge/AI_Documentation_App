@@ -15,9 +15,11 @@ from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s2_gateway.orchestrator import (
     ErrorEvent,
     ResultEvent,
+    ReviewReport,
     StepEvent,
     TokenEvent,
     generate,
+    review,
     system_status,
 )
 
@@ -84,6 +86,7 @@ class Workspace:
 
         with ui.left_drawer(value=True).classes("bg-slate-50 p-3").props("width=260 bordered"):
             ui.button("New document", icon="add", on_click=self.new_chat).classes("w-full")
+            ui.button("Templates", icon="library_books", on_click=self.show_templates).props("outline").classes("w-full mt-1")
             ui.label("Your documents").classes("text-xs text-gray-500 mt-3")
             self.chat_list = ui.column().classes("w-full gap-1")
 
@@ -126,6 +129,8 @@ class Workspace:
                 self.undo_button = ui.button(icon="undo", on_click=self.undo).props("flat dense").tooltip("Undo")
                 self.redo_button = ui.button(icon="redo", on_click=self.redo).props("flat dense").tooltip("Redo")
                 self.regen_button = ui.button("Regenerate", icon="refresh", on_click=self.regenerate).props("flat dense")
+                self.review_button = ui.button("Review", icon="fact_check", on_click=self.review_page).props("flat dense")
+                self.review_button.tooltip("Check the page as it is now, including your own edits")
             self.editor = ui.editor(placeholder=BLANK_PAGE_HINT, on_change=self.on_editor_change).classes("w-full grow")
             self.editor.props["toolbar"] = EDITOR_TOOLBAR
             self.editor.props("content-class=bg-white min-h-full")
@@ -302,6 +307,71 @@ class Workspace:
         self.history.record(page_before)
         self._show_assistant_text("Regenerating...")
         self._start_generation(text, regenerate=True)
+
+    async def review_page(self) -> None:
+        """Run the code checks and the AI reviewer on the page as it is now, and show the findings."""
+        if self._busy() or self.chat_id is None:
+            return
+        page = self.editor.value or ""
+        self._set_busy(True)
+        self._style_chip(self.steps["review"], "running")
+        try:
+            document_md = await run.io_bound(doc_editor.html_to_markdown, page) if page.strip() else ""
+            history = chats.history_for_ai(self.user, self.chat_id)
+            self.task = background_tasks.create(review(document_md, history, self.template_id, self.language), name="grimoire-review")
+            outcome = await self.task
+        except asyncio.CancelledError:
+            outcome = ErrorEvent("Review stopped.")
+        except GrimoireError as error:
+            outcome = ErrorEvent(error.user_message)
+        if isinstance(outcome, ErrorEvent):
+            self._style_chip(self.steps["review"], "idle")
+            self._show_error(outcome.message)
+        else:
+            flagged = bool(outcome.problems or outcome.issues)
+            self._style_chip(self.steps["review"], "warning" if flagged else "done")
+            self._show_review(outcome)
+        self._set_busy(False)
+
+    def _show_review(self, report: ReviewReport) -> None:
+        """Show an on-demand review report in the chat."""
+        with self.messages:
+            with ui.chat_message(name="Grimoire").classes("w-full"):
+                ui.label("Review of the current page").classes("font-semibold")
+                for problem in report.problems:
+                    ui.label(f"Check: {problem}").classes("text-sm text-orange-700")
+                for issue in report.issues:
+                    ui.label(f"[{issue.severity}] {issue.problem} Suggestion: {issue.suggestion}").classes("text-sm")
+                if report.placeholders:
+                    ui.label("Still to confirm: " + "; ".join(report.placeholders)).classes("text-sm text-amber-800")
+                if not (report.problems or report.issues):
+                    ui.label(report.summary or "No issues found.").classes("text-sm text-green-700")
+        self._scroll_down()
+
+    def show_templates(self) -> None:
+        """Show the available document types; picking one starts the request in the input box."""
+        with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
+            ui.label("Document templates").classes("text-lg font-semibold")
+            ui.label("Pick one to start, or just describe what you need in the chat.").classes("text-sm text-gray-500")
+            with ui.scroll_area().classes("h-96"):
+                for category, items in doc_editor.template_menu().items():
+                    ui.label(category).classes("text-xs uppercase text-gray-500 mt-2")
+                    for name, description in items:
+                        with ui.row().classes("w-full items-center no-wrap cursor-pointer rounded hover:bg-slate-100 px-2 py-1").on(
+                            "click", lambda _, n=name: self._use_template(n, dialog)
+                        ):
+                            with ui.column().classes("gap-0"):
+                                ui.label(name).classes("font-medium")
+                                ui.label(description).classes("text-xs text-gray-600")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Close", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    def _use_template(self, name: str, dialog) -> None:
+        """Put a starter request for the chosen template in the input box."""
+        dialog.close()
+        self.input.set_value(f"{name}: ")
+        self.input.run_method("focus")
 
     def stop(self) -> None:
         """Stop the AI; whatever it has written so far stays on the page."""
@@ -491,6 +561,7 @@ class Workspace:
         self.undo_button.set_enabled(not busy and self.history.can_undo())
         self.redo_button.set_enabled(not busy and self.history.can_redo())
         self.regen_button.set_enabled(not busy and self.last_request is not None)
+        self.review_button.set_enabled(not busy)
 
     def _style_chip(self, chip: ui.chip, state: str, detail: str = "") -> None:
         """Show a step as idle, running, done or warning."""

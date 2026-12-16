@@ -26,3 +26,14 @@ def test_review_filter_drops_known_gap_findings():
         ReviewIssue("high", "The venue 'Room B' is not in the notes.", "Remove the venue."),
     ]
     assert [i.problem for i in filter_review_issues(issues)] == ["The venue 'Room B' is not in the notes."]
+
+
+def test_review_filter_drops_non_issues():
+    """A 'finding' whose suggestion says nothing is wrong is dropped; real ones are kept."""
+    from subsystems.s3_ai.loop import ReviewIssue, filter_review_issues
+
+    issues = [
+        ReviewIssue("medium", "The weekday was not in the request.", "No issue, as the date is correct."),
+        ReviewIssue("low", "Tone is slightly informal.", "Replace 'pls' with 'please'."),
+    ]
+    assert [i.problem for i in filter_review_issues(issues)] == ["Tone is slightly informal."]

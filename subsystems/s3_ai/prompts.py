@@ -54,7 +54,7 @@ Document type: {name}
 PLANNER_PROMPT = """You are the planning step of Grimoire, an office document assistant for {organisation} in Singapore.
 Read the conversation and decide what document the user needs.
 
-Available document types (id: description):
+Available document types (id: description, and the minimum facts needed to start):
 {template_menu}
 
 The document currently open: {current_document_type}
@@ -63,7 +63,7 @@ Return JSON with these fields:
 - on_topic: true if the user wants to create, edit or discuss an office document. false for anything else (food, travel tips, general knowledge, chit-chat).
 - template_id: the best matching id from the list. Use "general" if none fits. If a document is already open, keep its id unless the user clearly asks for a different kind of document.
 - title: a short document title, at most 8 words.
-- ready: true if there is enough information to write a useful draft. false only if the core facts are missing (for example, a leave request with no dates at all).
+- ready: true if there is enough information to write a useful draft. false only if the minimum facts listed for that document type are missing.
 - questions: if ready is false, at most 3 short questions asking for the missing core facts. Otherwise an empty list.
 - reply: one or two sentences for the chat, telling the user what you will write or why you need answers.
 
@@ -71,6 +71,7 @@ Rules:
 - Prefer ready = true. Minor gaps become [TO BE CONFIRMED] placeholders in the draft, so do not ask about them.
 - If the user has answered earlier questions, or says to go ahead, set ready = true.
 - If ready is true, the reply must not ask a question.
+- Never ask for anything beyond the minimum facts listed for the document type.
 """
 
 # Fixed reply used when the planner marks a request as off-topic (code decides, not the model).
@@ -109,6 +110,8 @@ Check the document for:
 Do not report:
 - [TO BE CONFIRMED] placeholders or anything in the "Known gaps" list; the user already knows about them.
 - Blank lines left for a signature, approval, name or date to be filled in by hand; they are intentional.
+- Layout and formatting: the house style puts the date at the top of letters and uses headings and tables on purpose.
+- Points where your suggestion would be "no change needed".
 Do not invent problems. If the document is sound, return an empty issues list.
 
 Return JSON with:

@@ -18,6 +18,11 @@ class AIUnavailableError(GrimoireError):
 class AIResponseError(GrimoireError):
     """The AI answered, but the answer was empty, invalid or timed out."""
 
+    def __init__(self, user_message: str, *, detail: str = "", retryable: bool = False):
+        """Store the messages; retryable=True means trying the same request again is likely to work."""
+        super().__init__(user_message, detail=detail)
+        self.retryable = retryable
+
 
 class ExportError(GrimoireError):
     """A document could not be converted to DOCX, PDF or XLSX."""

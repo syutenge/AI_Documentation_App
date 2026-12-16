@@ -4,6 +4,17 @@ from dataclasses import dataclass, field
 
 # Fictional organisation used in all templates and examples.
 ORGANISATION_NAME = "Grimoire Pte Ltd"
+CLINIC_NAME = "Grimoire Medical Clinic"
+
+# Legal templates must carry this exact sentence; code checks for it (see required_patterns).
+LEGAL_DISCLAIMER = (
+    "This is a draft prepared with AI assistance and is not legal advice. "
+    "It must be reviewed by a qualified lawyer before signing."
+)
+LEGAL_DISCLAIMER_PATTERN = r"not legal advice"
+
+# Shared rule for every template that names people, money or dates.
+NO_GUESSING = "Never guess names, amounts, dates or contact details: use [TO BE CONFIRMED: ...] for anything not given."
 
 
 @dataclass(frozen=True)
@@ -18,6 +29,8 @@ class Template:
     required_headings: list[str] = field(default_factory=list)
     # Regular expressions the English version must contain (e.g. a salutation in a letter).
     required_patterns: list[str] = field(default_factory=list)
+    # The minimum facts needed before drafting; the planner asks only for these (other gaps become placeholders).
+    ready_when: str = ""
 
 
 TEMPLATES: list[Template] = [
@@ -28,12 +41,15 @@ TEMPLATES: list[Template] = [
         description="An employee's request for annual, medical, compassionate or other leave.",
         instructions=(
             "Write a leave request form addressed to the employee's manager.\n"
+            "- 'Employee Details': name, employee ID, department and position ([TO BE CONFIRMED] for any not given).\n"
+            "- 'Reason': one or two sentences, only as given; for personal matters 'Personal reasons' is enough.\n"
             "- Include a table in 'Leave Details' with: leave type, start date, end date, number of working days, and whether it is a half day.\n"
             "- Do not count working days yourself. If the number of days is not given, write [TO BE CONFIRMED: number of working days].\n"
             "- 'Work Coverage' states who covers urgent work and how to reach the employee, if given.\n"
             "- End with an 'Approval' section containing blank lines for the manager's decision, name, signature and date."
         ),
         required_headings=["Employee Details", "Leave Details", "Reason", "Work Coverage", "Approval"],
+        ready_when="the leave dates or the number of days.",
     ),
     Template(
         id="formal_letter",
@@ -51,6 +67,7 @@ TEMPLATES: list[Template] = [
             "- Keep it to three to five short paragraphs, then the sender's name and job title."
         ),
         required_patterns=[r"(?m)^\**Dear ", r"Yours (sincerely|faithfully)"],
+        ready_when="who it is to and what it is about.",
     ),
     Template(
         id="meeting_minutes",
@@ -67,6 +84,202 @@ TEMPLATES: list[Template] = [
             "- 'Next Meeting': date and time if mentioned, taken from the calendar."
         ),
         required_headings=["Meeting Details", "Attendees", "Discussion", "Action Items", "Next Meeting"],
+        ready_when="some notes on what was discussed.",
+    ),
+    # ---------------------------------------------------------------- general office
+    Template(
+        id="memo",
+        name="Internal Memo",
+        category="General office",
+        description="A short internal memo or announcement to staff or a department.",
+        instructions=(
+            "Write a concise internal memo.\n"
+            "- 'Memo Details': a short list with To, From, Date (today) and Subject.\n"
+            "- 'Purpose': one or two sentences on why the memo is being sent.\n"
+            "- 'Details': the key information, using a bulleted list where it helps.\n"
+            "- 'Action Required': what readers must do and by when; write 'No action required.' if none.\n"
+            f"- {NO_GUESSING}"
+        ),
+        required_headings=["Memo Details", "Purpose", "Details", "Action Required"],
+        ready_when="the subject and the key message.",
+    ),
+    Template(
+        id="business_report",
+        name="Business Report",
+        category="General office",
+        description="A report that summarises findings, data or progress and makes recommendations.",
+        instructions=(
+            "Write a structured business report from the information given.\n"
+            "- 'Executive Summary': three to five sentences covering the purpose, main findings and recommendation.\n"
+            "- 'Background': why the report was written and its scope.\n"
+            "- 'Findings': numbered points; put figures in a table where there are several. Use only figures the user gave and do not calculate new ones.\n"
+            "- 'Recommendations': numbered, each one specific and actionable.\n"
+            "- 'Next Steps': who does what next, with owners and dates only if given."
+        ),
+        required_headings=["Executive Summary", "Background", "Findings", "Recommendations", "Next Steps"],
+        ready_when="the topic and some findings or data.",
+    ),
+    Template(
+        id="project_proposal",
+        name="Project Proposal",
+        category="General office",
+        description="A proposal seeking approval or funding for a project.",
+        instructions=(
+            "Write a persuasive but factual project proposal.\n"
+            "- 'Overview': the project in two or three sentences.\n"
+            "- 'Problem Statement': the problem or opportunity it addresses.\n"
+            "- 'Objectives': measurable objectives as a numbered list.\n"
+            "- 'Scope': what is included and what is excluded.\n"
+            "- 'Timeline': a table of phases with dates only if the user gave them.\n"
+            "- 'Budget': a table of items and amounts in SGD. Use only amounts the user gave; do not add up totals yourself, write [TO BE CONFIRMED: total].\n"
+            "- 'Risks': a table with Risk, Impact and Mitigation.\n"
+            "- 'Approval': blank lines for the approver's name, signature and date."
+        ),
+        required_headings=["Overview", "Problem Statement", "Objectives", "Scope", "Timeline", "Budget", "Risks", "Approval"],
+        ready_when="what the project is.",
+    ),
+    Template(
+        id="incident_report",
+        name="Incident Report",
+        category="General office",
+        description="A factual report of a workplace incident, accident, near miss or security breach.",
+        instructions=(
+            "Write an objective incident report. State facts only, in the past tense, without blame or speculation.\n"
+            "- 'Incident Details': a table with Date, Time, Location, Reported By and Type of Incident.\n"
+            "- 'Description': what happened, in the order it happened.\n"
+            "- 'Persons Involved': names and roles, and any injuries exactly as described. Never invent or assume injuries.\n"
+            "- 'Immediate Actions Taken': what was done straight away.\n"
+            "- 'Root Cause': only if the user stated it; otherwise write [TO BE CONFIRMED: root cause investigation].\n"
+            "- 'Corrective Actions': a table with Action, Owner and Target Date.\n"
+            "- 'Sign-off': blank lines for the reporter and supervisor."
+        ),
+        required_headings=["Incident Details", "Description", "Persons Involved", "Immediate Actions Taken",
+                           "Root Cause", "Corrective Actions", "Sign-off"],
+        ready_when="what happened.",
+    ),
+    Template(
+        id="sop",
+        name="Standard Operating Procedure",
+        category="General office",
+        description="Step-by-step instructions (SOP) for carrying out a routine task or process.",
+        instructions=(
+            "Write a clear standard operating procedure.\n"
+            "- 'Document Control': a table with SOP Number ([TO BE CONFIRMED] if not given), Version 1.0, Effective Date and Owner.\n"
+            "- 'Purpose' and 'Scope': one short paragraph each.\n"
+            "- 'Responsibilities': who does what, as a bulleted list.\n"
+            "- 'Procedure': numbered steps, each starting with a verb (for example 'Check', 'Record'). One action per step.\n"
+            "- 'Records': what must be recorded or filed, and where."
+        ),
+        required_headings=["Document Control", "Purpose", "Scope", "Responsibilities", "Procedure", "Records"],
+        ready_when="the task or process to describe.",
+    ),
+    # ---------------------------------------------------------------- HR
+    Template(
+        id="job_offer",
+        name="Job Offer Letter",
+        category="HR",
+        description="A letter offering employment to a candidate, with role, salary and start date.",
+        instructions=(
+            "Write a formal job offer letter from Grimoire Pte Ltd to the candidate.\n"
+            "- Start with today's date and the candidate's name and address ([TO BE CONFIRMED] if not given).\n"
+            "- Bold subject line: 'Re: Offer of Employment - <position>'.\n"
+            "- 'Dear <name>,' then one paragraph offering the position.\n"
+            "- A table 'Terms of Employment' with Position, Department, Reporting To, Start Date, Monthly Basic Salary (SGD), "
+            "Probation Period, Working Hours and Annual Leave. Use only values the user gave.\n"
+            "- A paragraph asking the candidate to sign and return a copy by a given date to accept.\n"
+            "- 'Yours sincerely,' then the sender's name and title, then an 'Acceptance' block with blank lines for the candidate's signature and date.\n"
+            f"- {NO_GUESSING}"
+        ),
+        required_patterns=[r"(?m)^\**Dear ", r"Yours sincerely", r"(?i)acceptance"],
+        ready_when="the candidate's name and the position.",
+    ),
+    Template(
+        id="reference_letter",
+        name="Reference Letter",
+        category="HR",
+        description="A letter of reference or recommendation for a current or former employee.",
+        instructions=(
+            "Write a professional reference letter.\n"
+            "- Start with today's date and 'To Whom It May Concern' unless a recipient is named.\n"
+            "- State the employee's position and period of employment (only as given).\n"
+            "- Describe responsibilities and strengths using only what the user said; do not add achievements.\n"
+            "- End with a recommendation sentence, the referee's name, title and contact details ([TO BE CONFIRMED] if not given)."
+        ),
+        required_patterns=[r"(?i)to whom it may concern|dear "],
+        ready_when="the employee's name and role.",
+    ),
+    Template(
+        id="resignation_letter",
+        name="Resignation Letter",
+        category="HR",
+        description="An employee's letter resigning from their position.",
+        instructions=(
+            "Write a polite and positive resignation letter from the employee to their manager.\n"
+            "- Start with today's date and the manager's name.\n"
+            "- First paragraph: the resignation, position, and last working day (only if given; notice periods must not be calculated).\n"
+            "- Second paragraph: brief thanks; no complaints or reasons unless the user asks.\n"
+            "- Third paragraph: offer to help with the handover.\n"
+            "- 'Yours sincerely,' and the employee's name."
+        ),
+        required_patterns=[r"(?m)^\**Dear ", r"Yours sincerely"],
+        ready_when="the employee's position, or the intent to resign.",
+    ),
+    # ---------------------------------------------------------------- legal
+    Template(
+        id="nda",
+        name="Non-Disclosure Agreement",
+        category="Legal",
+        description="A confidentiality agreement (NDA) between Grimoire and another party.",
+        instructions=(
+            "Draft a mutual non-disclosure agreement under the laws of Singapore.\n"
+            f"- Directly under the title, add this note in italics: '{LEGAL_DISCLAIMER}'\n"
+            "- 'Parties': Grimoire Pte Ltd and the other party (name, UEN and address; [TO BE CONFIRMED] if not given).\n"
+            "- 'Purpose': why confidential information will be shared.\n"
+            "- 'Definition of Confidential Information', 'Obligations', 'Exclusions', 'Term' (only the duration the user gave), "
+            "'Return of Information' and 'Governing Law' (Singapore): numbered clauses (1.1, 1.2 ...).\n"
+            "- 'Signatures': a table with columns for each party and rows for Name, Title, Signature and Date, left blank."
+        ),
+        required_headings=["Parties", "Purpose", "Definition of Confidential Information", "Obligations", "Exclusions",
+                           "Term", "Return of Information", "Governing Law", "Signatures"],
+        required_patterns=[LEGAL_DISCLAIMER_PATTERN],
+        ready_when="the other party.",
+    ),
+    Template(
+        id="service_agreement",
+        name="Service Agreement",
+        category="Legal",
+        description="A contract for services provided by or to Grimoire (scope, fees, payment terms).",
+        instructions=(
+            "Draft a service agreement under the laws of Singapore.\n"
+            f"- Directly under the title, add this note in italics: '{LEGAL_DISCLAIMER}'\n"
+            "- 'Parties': the service provider and the client, with names, UEN and addresses ([TO BE CONFIRMED] if not given).\n"
+            "- 'Scope of Services': a numbered list of exactly the services the user described.\n"
+            "- 'Fees and Payment': a table of fees in SGD and the payment terms. Use only amounts the user gave and never calculate totals or GST.\n"
+            "- 'Term and Termination', 'Confidentiality', 'Liability' and 'Governing Law' (Singapore): numbered clauses.\n"
+            "- 'Signatures': a table with columns for each party and rows for Name, Title, Signature and Date, left blank."
+        ),
+        required_headings=["Parties", "Scope of Services", "Fees and Payment", "Term and Termination",
+                           "Confidentiality", "Liability", "Governing Law", "Signatures"],
+        required_patterns=[LEGAL_DISCLAIMER_PATTERN],
+        ready_when="the parties or the services.",
+    ),
+    # ---------------------------------------------------------------- clinic (for clinic staff)
+    Template(
+        id="medical_certificate",
+        name="Medical Certificate",
+        category="Clinic",
+        description="A medical certificate prepared by clinic staff for a doctor to check and sign.",
+        instructions=(
+            f"Prepare a medical certificate on behalf of {CLINIC_NAME} for the doctor to check and sign. "
+            "You are helping clinic staff with the paperwork; you are not making any medical judgement.\n"
+            "- 'Patient Details': a table with Name, NRIC/FIN (masked, for example S****567D) and Date of Consultation.\n"
+            "- 'Certification': 'This is to certify that the above-named patient is unfit for duty from <start> to <end> "
+            "(<n> day(s)) inclusive.' Use only dates and days the staff gave; never calculate the number of days.\n"
+            "- Do not include a diagnosis unless the staff typed one, and never invent symptoms, treatment or advice.\n"
+            "- 'Doctor': blank lines for the doctor's name, MCR number, signature and clinic stamp."
+        ),
+        required_headings=["Patient Details", "Certification", "Doctor"],
+        ready_when="the patient's name and the unfit-for-duty dates. A diagnosis is NOT needed and must not be asked for.",
     ),
     Template(
         id="general",
