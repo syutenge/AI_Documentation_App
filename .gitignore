@@ -221,3 +221,37 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------
+# Grimoire project-specific
+# ---------------------------------------------------------------
+# Secrets: only .env.example (placeholder values) is committed
+.env.*
+!.env.example
+
+# Runtime data: database, generated files, uploads, backups
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+exports/
+uploads/
+backups/
+
+# Real-world sample documents (contain confidential details, never commit)
+private_samples/
+
+# NiceGUI local storage
+.nicegui/
+
+# Evaluation run outputs (the test cases themselves are committed)
+evals/results/
+
+# Office temporary lock files
+~$*
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
