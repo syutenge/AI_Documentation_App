@@ -1,6 +1,9 @@
 """Database queries. Every function opens its own short session; callers never write SQL."""
 
-from sqlmodel import func, select
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlmodel import col, func, or_, select
 
 from subsystems.s5_records.database import get_session
 from subsystems.s5_records.models import (
@@ -229,6 +232,86 @@ def save_finalized(
         session.add(AuditLog(user_id=user_id, action="document_finalized", target_type="document",
                              target_id=document.id, detail=f"v{version_no}: {title}"[:500]))
         return document, version
+
+
+@dataclass(frozen=True)
+class DocumentFilters:
+    """Filters for the admin document library. Empty values mean 'any'."""
+
+    search: str = ""  # Matches title, company or topic.
+    template_id: str = ""
+    company: str = ""
+    author_id: int | None = None
+    language: str = ""
+    date_from: datetime | None = None
+    date_to: datetime | None = None  # Exclusive upper bound.
+
+
+@dataclass(frozen=True)
+class DocumentListing:
+    """One row of the library: the document, its author's name, and version information."""
+
+    document: Document
+    author: str
+    version_count: int
+    latest_version_at: datetime
+
+
+def _escape_like(text: str) -> str:
+    """Escape % and _ so a search for '50%' means the text '50%', not a wildcard."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def list_documents(filters: DocumentFilters, limit: int = 500) -> list[DocumentListing]:
+    """Return finalized documents matching the filters, newest first (admin library)."""
+    versions = (
+        select(DocumentVersion.document_id, func.count(DocumentVersion.id).label("n"),
+               func.max(DocumentVersion.created_at).label("latest"))
+        .group_by(DocumentVersion.document_id)
+        .subquery()
+    )
+    query = (
+        select(Document, User.username, versions.c.n, versions.c.latest)
+        .join(User, User.id == Document.user_id)
+        .join(versions, versions.c.document_id == Document.id)
+    )
+    if filters.search.strip():
+        pattern = f"%{_escape_like(filters.search.strip())}%"
+        query = query.where(or_(*(col(c).ilike(pattern, escape="\\") for c in (Document.title, Document.company, Document.topic))))
+    if filters.company.strip():
+        query = query.where(col(Document.company).ilike(f"%{_escape_like(filters.company.strip())}%", escape="\\"))
+    if filters.template_id:
+        query = query.where(Document.template_id == filters.template_id)
+    if filters.author_id is not None:
+        query = query.where(Document.user_id == filters.author_id)
+    if filters.language:
+        query = query.where(Document.language == filters.language)
+    if filters.date_from is not None:
+        query = query.where(Document.created_at >= filters.date_from)
+    if filters.date_to is not None:
+        query = query.where(Document.created_at < filters.date_to)
+    query = query.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit)
+    with get_session() as session:
+        return [DocumentListing(doc, author, count, latest) for doc, author, count, latest in session.exec(query)]
+
+
+def distinct_companies() -> list[str]:
+    """Return every company named on a finalized document, for the filter list."""
+    with get_session() as session:
+        rows = session.exec(select(Document.company).where(Document.company != "").distinct().order_by(Document.company))
+        return list(rows)
+
+
+def get_version(version_id: int) -> DocumentVersion | None:
+    """Return one document version by id."""
+    with get_session() as session:
+        return session.get(DocumentVersion, version_id)
+
+
+def get_export_file(file_id: int) -> ExportFile | None:
+    """Return one exported file record by id."""
+    with get_session() as session:
+        return session.get(ExportFile, file_id)
 
 
 # ---------------------------------------------------------------------------

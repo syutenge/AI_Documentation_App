@@ -81,6 +81,8 @@ class Workspace:
             ui.label("Grimoire").classes("text-xl font-bold")
             self.status_label = ui.label("").classes("text-sm text-red-200")
             ui.space()
+            if self.user.is_admin:
+                ui.button("Admin", icon="admin_panel_settings", on_click=lambda: ui.navigate.to("/admin")).props("flat color=white dense")
             ui.label(f"{self.user.username}{' (admin)' if self.user.is_admin else ''}").classes("text-sm")
             ui.button("Log out", on_click=self.logout).props("flat color=white dense")
 

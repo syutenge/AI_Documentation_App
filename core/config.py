@@ -39,6 +39,11 @@ class Settings:
         return self.data_dir / "exports"
 
     @property
+    def backups_dir(self) -> Path:
+        """Return the folder where database and export backups are written."""
+        return self.data_dir / "backups"
+
+    @property
     def uploads_dir(self) -> Path:
         """Return the folder where uploaded images are stored."""
         return self.data_dir / "uploads"

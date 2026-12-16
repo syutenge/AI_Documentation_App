@@ -73,6 +73,13 @@ def _add_missing_columns(connection) -> None:
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
+def current_database_path() -> Path:
+    """Return the file of the database the app has open (used by backups)."""
+    if _engine is None:
+        raise RuntimeError("The database has not been opened yet.")
+    return Path(_engine.url.database)
+
+
 def close_db() -> None:
     """Release the database connection pool (used by tests and on shutdown)."""
     global _engine

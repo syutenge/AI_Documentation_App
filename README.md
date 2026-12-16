@@ -27,6 +27,8 @@ Office staff spend hours turning meeting notes, emails and site observations int
 - **Languages:** English, 中文, தமிழ் (beta) and Bahasa Melayu.
 - **Export:** DOCX and PDF. Downloading finalizes the document and saves it permanently (append-only, versioned).
 - **Two roles:** `user` and `admin`. Admins manage accounts and see all finalized documents, but **cannot read chats**.
+- **Admin library:** finalized documents grouped by month, filtered by type, company, author, language, date and search; every version can be previewed and downloaded. Files are checked against their SHA-256 fingerprint before download, so a file changed on disk is refused.
+- **Activity log and backups:** an audit trail of logins, account changes, finalizations and downloads; one-click or scheduled backups of the database and exported files.
 - **Privacy:** runs 100% locally; NRIC numbers are masked automatically; the AI never performs arithmetic (code does).
 
 ### Template library
@@ -114,6 +116,11 @@ User request / rough notes
    python main.py
    ```
 7. Open http://127.0.0.1:8080 and log in with the admin account from `.env`. If something is not set up correctly, http://127.0.0.1:8080/status shows what is missing.
+8. As admin, open **Admin → Users** to create accounts for other people.
+9. Optional: back up the database and exported files (safe while the app is running; the newest 10 are kept in `data/backups/`):
+   ```powershell
+   python -m scripts.backup
+   ```
 
 ## 5. Usage Examples
 

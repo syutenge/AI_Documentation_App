@@ -5,7 +5,7 @@ import secrets
 from nicegui import ui
 
 from core.config import settings
-from subsystems.s1_presentation.pages import login, status, workspace
+from subsystems.s1_presentation.pages import admin, login, status, workspace
 from subsystems.s2_gateway.orchestrator import startup
 
 
@@ -27,6 +27,7 @@ for startup_message in startup():
     print(startup_message)
 login.register()
 workspace.register()
+admin.register()
 status.register()
 
 if __name__ in {"__main__", "__mp_main__"}:
