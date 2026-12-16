@@ -251,8 +251,8 @@ def list_accounts(actor: CurrentUser) -> list[UserSummary]:
     return [
         UserSummary(
             id=u.id, username=u.username, role=u.role, is_active=u.is_active,
-            created_at=f"{u.created_at:%d %b %Y}",
-            last_login_at=f"{u.last_login_at:%d %b %Y %H:%M}" if u.last_login_at else "Never",
+            created_at=f"{u.created_at.astimezone():%d %b %Y}",
+            last_login_at=f"{u.last_login_at.astimezone():%d %b %Y %H:%M}" if u.last_login_at else "Never",
         )
         for u in repo.list_users()
     ]

@@ -20,6 +20,7 @@ from subsystems.s3_ai.prompts import (
     NEW_REQUEST_PROMPT,
     OFF_TOPIC_REPLY,
     PLANNER_PROMPT,
+    DETAILS_PROMPT,
     REVIEW_PROMPT,
     REVISION_REQUEST_PROMPT,
     TEMPLATE_BLOCK_PROMPT,
@@ -174,6 +175,14 @@ class ReviewIssueOutput(BaseModel):
     severity: Literal["high", "medium", "low"]
     problem: str
     suggestion: str
+
+
+class DetailsOutput(BaseModel):
+    """Suggested filing details for a finalized document."""
+
+    title: str
+    company: str
+    topic: str
 
 
 class ReviewOutput(BaseModel):
@@ -429,3 +438,20 @@ async def review_document(provider: LLMProvider, request: GenerationRequest) -> 
     review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE)
     issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
     return ReviewReport(problems=problems, placeholders=find_placeholders(document), issues=issues, summary=review.summary)
+
+
+DETAILS_TEMPERATURE = 0.1
+
+
+async def suggest_details(provider: LLMProvider, document: str, organisation: str) -> DetailsOutput:
+    """Suggest a title, company and topic for filing a finished document (the user confirms them)."""
+    messages: list[Message] = [
+        {"role": "system", "content": DETAILS_PROMPT.format(organisation=organisation)},
+        {"role": "user", "content": f"Document:\n---\n{document}\n---"},
+    ]
+    details = await ask_structured(provider, messages, DetailsOutput, DETAILS_TEMPERATURE)
+    # The company must actually appear in the document; otherwise the model made it up.
+    company = details.company.strip()
+    if company and company.lower() not in document.lower():
+        company = ""
+    return DetailsOutput(title=details.title.strip()[:120], company=company[:120], topic=details.topic.strip()[:80])

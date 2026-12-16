@@ -3,7 +3,17 @@
 from sqlmodel import func, select
 
 from subsystems.s5_records.database import get_session
-from subsystems.s5_records.models import ROLE_ADMIN, AuditLog, Chat, Document, Message, User, now
+from subsystems.s5_records.models import (
+    ROLE_ADMIN,
+    AuditLog,
+    Chat,
+    Document,
+    DocumentVersion,
+    ExportFile,
+    Message,
+    User,
+    now,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -149,9 +159,76 @@ def latest_ai_document(chat_id: int) -> str | None:
 
 
 def documents_for_chat(chat_id: int) -> list[Document]:
-    """Return finalized documents created from a chat (used to warn before deleting it)."""
+    """Return finalized documents created from a chat, oldest first."""
     with get_session() as session:
-        return list(session.exec(select(Document).where(Document.chat_id == chat_id)))
+        return list(session.exec(select(Document).where(Document.chat_id == chat_id).order_by(Document.id)))
+
+
+def get_document(document_id: int) -> Document | None:
+    """Return a finalized document by id."""
+    with get_session() as session:
+        return session.get(Document, document_id)
+
+
+def latest_version_no(document_id: int) -> int:
+    """Return the highest version number of a document (0 if it has none yet)."""
+    with get_session() as session:
+        value = session.exec(
+            select(func.max(DocumentVersion.version_no)).where(DocumentVersion.document_id == document_id)
+        ).one()
+        return value or 0
+
+
+def versions_for_document(document_id: int) -> list[DocumentVersion]:
+    """Return every version of a document, newest first."""
+    with get_session() as session:
+        return list(session.exec(
+            select(DocumentVersion).where(DocumentVersion.document_id == document_id)
+            .order_by(DocumentVersion.version_no.desc())
+        ))
+
+
+def export_files_for_version(version_id: int) -> list[ExportFile]:
+    """Return the DOCX/PDF files produced for a version."""
+    with get_session() as session:
+        return list(session.exec(select(ExportFile).where(ExportFile.version_id == version_id).order_by(ExportFile.id)))
+
+
+def save_finalized(
+    *,
+    user_id: int,
+    chat_id: int | None,
+    document_id: int | None,
+    template_id: str,
+    title: str,
+    company: str,
+    topic: str,
+    language: str,
+    content_md: str,
+    version_no: int,
+    files: list[tuple[str, str, str]],
+) -> tuple[Document, DocumentVersion]:
+    """Save a finalized version and its files in one transaction: all of it is stored, or none of it.
+
+    document_id=None creates a new document; otherwise the version is added to that document.
+    files holds (format, path relative to the exports folder, sha256) for each exported file.
+    """
+    with get_session() as session:
+        if document_id is None:
+            document = Document(user_id=user_id, chat_id=chat_id, template_id=template_id, title=title,
+                                company=company, topic=topic, language=language)
+            session.add(document)
+            session.flush()  # Assigns document.id.
+        else:
+            document = session.get(Document, document_id)
+        version = DocumentVersion(document_id=document.id, version_no=version_no, content_md=content_md, created_by=user_id)
+        session.add(version)
+        session.flush()
+        for file_format, path, digest in files:
+            session.add(ExportFile(version_id=version.id, format=file_format, file_path=path, sha256=digest))
+        session.add(AuditLog(user_id=user_id, action="document_finalized", target_type="document",
+                             target_id=document.id, detail=f"v{version_no}: {title}"[:500]))
+        return document, version
 
 
 # ---------------------------------------------------------------------------

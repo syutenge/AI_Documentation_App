@@ -35,7 +35,7 @@ class ChatMessage:
 
 def _summary(chat: Chat) -> ChatSummary:
     """Convert a database chat into the shape the interface uses."""
-    return ChatSummary(chat.id, chat.title, chat.template_id, chat.language, f"{chat.updated_at:%d %b %H:%M}")
+    return ChatSummary(chat.id, chat.title, chat.template_id, chat.language, f"{chat.updated_at.astimezone():%d %b %H:%M}")  # Stored as UTC; shown in local time.
 
 
 def _owned_chat(user: CurrentUser, chat_id: int) -> Chat:
@@ -59,7 +59,7 @@ def list_my_chats(user: CurrentUser) -> list[ChatSummary]:
 def open_chat(user: CurrentUser, chat_id: int) -> tuple[ChatSummary, list[ChatMessage]]:
     """Return a chat and its messages, if the user owns it."""
     chat = _owned_chat(user, chat_id)
-    messages = [ChatMessage(m.role, m.content, f"{m.created_at:%H:%M}") for m in repo.list_messages(chat.id)]
+    messages = [ChatMessage(m.role, m.content, f"{m.created_at.astimezone():%H:%M}") for m in repo.list_messages(chat.id)]
     return _summary(chat), messages
 
 

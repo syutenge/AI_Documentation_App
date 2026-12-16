@@ -29,6 +29,11 @@ for _table in ("document_versions", "export_files", "audit_log"):
             BEGIN SELECT RAISE(ABORT, '{_table} records cannot be deleted'); END;""",
     ]
 
+# Extra indexes: version numbers must be unique per document, even if two people finalize at once.
+EXTRA_INDEXES = [
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_version_per_document ON document_versions (document_id, version_no)",
+]
+
 _engine: Engine | None = None
 
 
@@ -49,8 +54,8 @@ def init_db(database_path: Path) -> Engine:
     SQLModel.metadata.create_all(engine)
     with engine.begin() as connection:
         _add_missing_columns(connection)
-        for trigger in APPEND_ONLY_TRIGGERS:
-            connection.execute(text(trigger))
+        for statement in APPEND_ONLY_TRIGGERS + EXTRA_INDEXES:
+            connection.execute(text(statement))
     _engine = engine
     return engine
 

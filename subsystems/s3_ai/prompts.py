@@ -130,3 +130,13 @@ Request: {request}
 Output the complete updated document."""
 
 NEW_REQUEST_PROMPT = "Request: {request}"
+
+# ---------------------------------------------------------------------------
+# 6. Finalize: suggest the details used to file the document (the user confirms or edits them).
+# ---------------------------------------------------------------------------
+DETAILS_PROMPT = """You file finished documents for {organisation}. Read the document and return JSON with:
+- title: a short, specific title of at most 10 words (for example "Complaint on Late Office Chair Delivery").
+- company: the main outside organisation the document is about or addressed to, exactly as written in the document.
+  Use "" if there is none or it only concerns {organisation} itself.
+- topic: two to four words describing the subject (for example "Supplier complaint", "Annual leave", "Q1 budget").
+Use only what is written in the document. Do not invent a company."""

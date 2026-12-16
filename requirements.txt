@@ -18,7 +18,7 @@ docxtpl==0.20.2             # Fill fixed-layout DOCX forms (instructions, certif
 openpyxl==3.1.5             # Excel export (instruction registers)
 markdown==3.11.4            # Markdown -> HTML for the editor
 nh3==0.3.8                  # Sanitises AI-generated HTML before display
-docx2pdf==0.1.8; sys_platform == "win32" or sys_platform == "darwin"  # DOCX -> PDF via Microsoft Word
+pywin32==312; sys_platform == "win32"  # DOCX -> PDF through a private, hidden Microsoft Word instance
 
 # --- Configuration ---
 python-dotenv==1.2.4        # Loads settings from .env

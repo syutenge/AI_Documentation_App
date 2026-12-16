@@ -10,7 +10,7 @@ from nicegui import background_tasks, run, ui
 from core.errors import GrimoireError
 from subsystems.s1_presentation.components.history import EditHistory
 from subsystems.s1_presentation.session import current_user, log_out, seconds_left, touch
-from subsystems.s2_gateway import chats, editor as doc_editor
+from subsystems.s2_gateway import chats, documents, editor as doc_editor
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s2_gateway.orchestrator import (
     ErrorEvent,
@@ -131,6 +131,8 @@ class Workspace:
                 self.regen_button = ui.button("Regenerate", icon="refresh", on_click=self.regenerate).props("flat dense")
                 self.review_button = ui.button("Review", icon="fact_check", on_click=self.review_page).props("flat dense")
                 self.review_button.tooltip("Check the page as it is now, including your own edits")
+                self.finalize_button = ui.button("Finalize", icon="download", on_click=self.open_finalize).props("unelevated dense color=primary")
+                self.finalize_button.tooltip("Save the final copy permanently and download it as Word / PDF")
             self.editor = ui.editor(placeholder=BLANK_PAGE_HINT, on_change=self.on_editor_change).classes("w-full grow")
             self.editor.props["toolbar"] = EDITOR_TOOLBAR
             self.editor.props("content-class=bg-white min-h-full")
@@ -348,6 +350,122 @@ class Workspace:
                     ui.label(report.summary or "No issues found.").classes("text-sm text-green-700")
         self._scroll_down()
 
+    # ------------------------------------------------------------------ finalize
+    async def open_finalize(self) -> None:
+        """Ask the user to confirm the filing details, then save permanently and download."""
+        if self._busy() or self.chat_id is None:
+            return
+        page = self.editor.value or ""
+        if not page.strip():
+            ui.notify("The page is empty. Ask for a document first.", type="warning")
+            return
+        self._set_busy(True, can_stop=False)  # Saving is quick and must not be interrupted halfway.
+        with ui.dialog().props("persistent") as dialog, ui.card().classes("w-[560px] max-w-full"):
+            ui.label("Finalize document").classes("text-lg font-semibold")
+            body = ui.column().classes("w-full gap-2")
+            with body:
+                with ui.row().classes("items-center gap-2"):
+                    ui.spinner(size="sm")
+                    ui.label("Preparing the document details...")
+        dialog.open()
+        try:
+            document_md = await run.io_bound(doc_editor.html_to_markdown, page)
+            draft = await documents.prepare_finalize(self.user, self.chat_id, document_md, self.template_id, self.language)
+        except GrimoireError as error:
+            dialog.close()
+            self._show_error(error.user_message)
+            self._set_busy(False)
+            return
+        body.clear()
+        with body:
+            self._build_finalize_form(dialog, draft, document_md)
+
+    def _build_finalize_form(self, dialog, draft: "documents.FinalizeDraft", document_md: str) -> None:
+        """Fill the Finalize dialog: details to confirm, warnings, and the final-copy confirmation."""
+        is_new_version = draft.existing_document_id is not None
+        if is_new_version:
+            ui.label(f"This chat was finalized before. This copy will be saved as version {draft.next_version} of "
+                     f"\"{draft.title}\"; earlier versions are kept unchanged.").classes("text-sm text-blue-800")
+        elif draft.suggestion_note:
+            ui.label(draft.suggestion_note).classes("text-sm text-amber-800")
+        else:
+            ui.label("Details suggested by the AI. Check and correct them before saving.").classes("text-sm text-gray-500")
+        title = ui.input("Title", value=draft.title).props("outlined dense").classes("w-full")
+        company = ui.input("Company / organisation involved", value=draft.company).props("outlined dense").classes("w-full")
+        topic = ui.input("Topic", value=draft.topic).props("outlined dense").classes("w-full")
+        for field in (title, company, topic):
+            field.set_enabled(not is_new_version)
+        ui.label(f"Type: {draft.template_name}   |   Language: {draft.language}   |   Version: {draft.next_version}").classes("text-sm")
+
+        placeholders_ok = None
+        if draft.placeholders:
+            with ui.card().classes("w-full bg-amber-50 shadow-none"):
+                ui.label("These details are still marked [TO BE CONFIRMED]:").classes("text-sm font-semibold text-amber-900")
+                ui.label("; ".join(draft.placeholders)).classes("text-sm text-amber-900")
+                placeholders_ok = ui.checkbox("Save anyway: they will be filled in by hand")
+        want_pdf = ui.checkbox("Also create a PDF", value=True)
+        confirm = ui.checkbox("This is the final copy. Save it permanently (it cannot be changed or deleted later).")
+        status = ui.label("").classes("text-sm text-red-600")
+
+        async def save() -> None:
+            """Validate the form, export the files, save them and start the downloads."""
+            if not (title.value or "").strip():
+                status.set_text("Please give the document a title.")
+                return
+            if placeholders_ok is not None and not placeholders_ok.value:
+                status.set_text("Fill in the [TO BE CONFIRMED] details first, or tick 'Save anyway'.")
+                return
+            if not confirm.value:
+                status.set_text("Please confirm that this is the final copy.")
+                return
+            save_button.disable()
+            cancel_button.disable()
+            status.classes(replace="text-sm text-gray-600")
+            status.set_text("Creating the files... (the PDF takes about 10 seconds)")
+            try:
+                result = await run.io_bound(
+                    documents.finalize, self.user, self.chat_id, document_md, draft,
+                    title.value, company.value, topic.value, want_pdf.value,
+                )
+            except GrimoireError as error:
+                status.classes(replace="text-sm text-red-600")
+                status.set_text(error.user_message)
+                save_button.enable()
+                cancel_button.enable()
+                return
+            dialog.close()
+            self._set_busy(False)
+            self._show_finalized(result)
+            try:  # Keep a note in the chat history, so the user can see later that it was finalized.
+                chats.save_turn(self.user, self.chat_id, None,
+                                f"Saved \"{result.title}\" as version {result.version_no} in the records.")
+            except GrimoireError:
+                pass  # The document itself is already saved; a missing chat note is harmless.
+            for file in result.files:
+                ui.download(file.path, file.download_name)
+
+        def cancel() -> None:
+            """Close without saving anything."""
+            dialog.close()
+            self._set_busy(False)
+
+        with ui.row().classes("w-full justify-end"):
+            cancel_button = ui.button("Cancel", on_click=cancel).props("flat")
+            save_button = ui.button("Finalize & download", icon="download", on_click=save).props("unelevated color=primary")
+
+    def _show_finalized(self, result: "documents.FinalizeResult") -> None:
+        """Confirm the save in the chat, with buttons to download the files again."""
+        with self.messages:
+            with ui.chat_message(name="Grimoire").classes("w-full"):
+                ui.label(f"Saved \"{result.title}\" as version {result.version_no}. It is now in the records.").classes("font-semibold")
+                for warning in result.warnings:
+                    ui.label(warning).classes("text-sm text-amber-800")
+                with ui.row().classes("gap-2 mt-1"):
+                    for file in result.files:
+                        ui.button(file.format.upper(), icon="download",
+                                  on_click=lambda f=file: ui.download(f.path, f.download_name)).props("dense outline")
+        self._scroll_down()
+
     def show_templates(self) -> None:
         """Show the available document types; picking one starts the request in the input box."""
         with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
@@ -544,8 +662,8 @@ class Workspace:
             return True
         return False
 
-    def _set_busy(self, busy: bool) -> None:
-        """Lock or unlock the page and input while the AI is working."""
+    def _set_busy(self, busy: bool, can_stop: bool = True) -> None:
+        """Lock or unlock the page and input while the AI is working (can_stop=False hides the Stop button)."""
         if busy:
             self.editor.props("readonly")
             self.input.props("disable")
@@ -553,7 +671,7 @@ class Workspace:
             self.editor.props(remove="readonly")
             self.input.props(remove="disable")
         self.send_button.set_visibility(not busy)
-        self.stop_button.set_visibility(busy)
+        self.stop_button.set_visibility(busy and can_stop)
         self._refresh_buttons(busy)
 
     def _refresh_buttons(self, busy: bool = False) -> None:
@@ -562,6 +680,7 @@ class Workspace:
         self.redo_button.set_enabled(not busy and self.history.can_redo())
         self.regen_button.set_enabled(not busy and self.last_request is not None)
         self.review_button.set_enabled(not busy)
+        self.finalize_button.set_enabled(not busy)
 
     def _style_chip(self, chip: ui.chip, state: str, detail: str = "") -> None:
         """Show a step as idle, running, done or warning."""
