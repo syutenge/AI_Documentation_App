@@ -1,11 +1,24 @@
 """LLM provider interface and its Ollama implementation. Swapping AI vendors means adding one class here."""
 
+import json
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
+import httpx
 import ollama
 
 from core.config import settings
+from core.errors import AIResponseError, AIUnavailableError
+
+# Keep the model loaded in GPU memory between requests so replies start quickly.
+KEEP_ALIVE = "30m"
+
+# Upper limit on tokens for JSON answers. Small models occasionally get stuck emitting
+# whitespace inside JSON; this makes such a run fail fast so it can be retried.
+JSON_MAX_TOKENS = 1024
+
+Message = dict[str, str]  # {"role": "system" | "user" | "assistant", "content": "..."}
 
 
 @dataclass(frozen=True)
@@ -23,14 +36,24 @@ class LLMProvider(ABC):
     def health(self) -> ProviderStatus:
         """Check that the AI service is reachable and the configured model is available."""
 
+    @abstractmethod
+    def stream_text(self, messages: list[Message], temperature: float) -> AsyncIterator[str]:
+        """Stream a plain-text answer piece by piece."""
+
+    @abstractmethod
+    async def chat_json(self, messages: list[Message], schema: dict, temperature: float) -> dict:
+        """Return an answer that follows the given JSON schema, parsed into a dict."""
+
 
 class OllamaProvider(LLMProvider):
     """Talks to a local Ollama server."""
 
-    def __init__(self, host: str, model: str):
-        """Create a client for the given Ollama host and model name."""
+    def __init__(self, host: str, model: str, num_ctx: int, timeout: int):
+        """Create sync and async clients for the given Ollama host and model."""
         self.model = model
-        self.client = ollama.Client(host=host)
+        self.num_ctx = num_ctx
+        self.client = ollama.Client(host=host, timeout=10)
+        self.async_client = ollama.AsyncClient(host=host, timeout=timeout)
 
     def health(self) -> ProviderStatus:
         """Check that Ollama is running and the configured model has been downloaded."""
@@ -44,7 +67,77 @@ class OllamaProvider(LLMProvider):
             )
         return ProviderStatus(True, f"Ollama is running with {self.model}.")
 
+    def _options(self, temperature: float) -> dict:
+        """Build the model options sent with every request."""
+        return {"temperature": temperature, "num_ctx": self.num_ctx}
+
+    def _translate_error(self, error: Exception) -> Exception:
+        """Turn a low-level Ollama or network error into a Grimoire error with a clear message."""
+        if isinstance(error, ollama.ResponseError):
+            if error.status_code == 404:
+                return AIUnavailableError(
+                    f"Model '{self.model}' is not downloaded. Run: ollama pull {self.model}",
+                    detail=str(error),
+                )
+            return AIResponseError("The AI model returned an error. Please try again.", detail=str(error))
+        if isinstance(error, httpx.TimeoutException):
+            return AIResponseError(
+                "The AI took too long to respond. Try a shorter request or try again.", detail=str(error)
+            )
+        if isinstance(error, (ConnectionError, httpx.ConnectError)):
+            return AIUnavailableError(
+                "Cannot reach Ollama. Start the Ollama app and try again.", detail=str(error)
+            )
+        return AIResponseError("Something went wrong while talking to the AI.", detail=repr(error))
+
+    async def stream_text(self, messages: list[Message], temperature: float) -> AsyncIterator[str]:
+        """Stream a plain-text answer piece by piece, with thinking turned off for speed."""
+        received_any = False
+        try:
+            stream = await self.async_client.chat(
+                model=self.model,
+                messages=messages,
+                stream=True,
+                think=False,
+                options=self._options(temperature),
+                keep_alive=KEEP_ALIVE,
+            )
+            async for part in stream:
+                text = part.message.content or ""
+                if text:
+                    received_any = True
+                    yield text
+        except Exception as error:
+            raise self._translate_error(error) from error
+        if not received_any:
+            raise AIResponseError("The AI returned an empty response. Please try again.")
+
+    async def chat_json(self, messages: list[Message], schema: dict, temperature: float) -> dict:
+        """Ask for an answer constrained to a JSON schema and parse it."""
+        try:
+            response = await self.async_client.chat(
+                model=self.model,
+                messages=messages,
+                format=schema,
+                think=False,
+                options={**self._options(temperature), "num_predict": JSON_MAX_TOKENS},
+                keep_alive=KEEP_ALIVE,
+            )
+        except Exception as error:
+            raise self._translate_error(error) from error
+        content = (response.message.content or "").strip()
+        if not content:
+            raise AIResponseError("The AI returned an empty response. Please try again.")
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError as error:
+            raise AIResponseError(
+                "The AI returned an answer in the wrong format. Please try again.", detail=content[:500]
+            ) from error
+
 
 def get_provider() -> LLMProvider:
     """Return the provider configured in .env (currently always Ollama)."""
-    return OllamaProvider(settings.ollama_host, settings.model_name)
+    return OllamaProvider(
+        settings.ollama_host, settings.model_name, settings.ollama_num_ctx, settings.ollama_timeout
+    )
