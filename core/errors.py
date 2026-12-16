@@ -1,0 +1,27 @@
+"""Error types shared across subsystems, each carrying a message that is safe to show users."""
+
+
+class GrimoireError(Exception):
+    """Base error whose message can be shown directly in the interface."""
+
+    def __init__(self, user_message: str, *, detail: str = ""):
+        """Store a friendly message for the user and an optional technical detail for logs."""
+        super().__init__(user_message)
+        self.user_message = user_message
+        self.detail = detail
+
+
+class AIUnavailableError(GrimoireError):
+    """The AI server cannot be reached or the model is not installed."""
+
+
+class AIResponseError(GrimoireError):
+    """The AI answered, but the answer was empty, invalid or timed out."""
+
+
+class ExportError(GrimoireError):
+    """A document could not be converted to DOCX, PDF or XLSX."""
+
+
+class AuthError(GrimoireError):
+    """Login failed or the user lacks permission for an action."""
