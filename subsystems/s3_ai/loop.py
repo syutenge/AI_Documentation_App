@@ -4,15 +4,18 @@ The loop yields events as it works so the interface can show each step live
 and stream the document onto the page while it is being written.
 """
 
+import asyncio
 import re
+import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from core.errors import AIResponseError
+from core.errors import AIResponseError, GrimoireError
 from subsystems.s3_ai.prompts import (
     CALENDAR_PROMPT,
     FIX_PROMPT,
@@ -51,6 +54,32 @@ PLAN_TEMPERATURE = 0.1
 DRAFT_TEMPERATURE = 0.4
 FIX_TEMPERATURE = 0.2
 REVIEW_TEMPERATURE = 0.1
+
+# Time limits for one chat turn. Later steps are skipped (with a note) rather than letting the
+# interface sit "working" for many minutes; whatever was written so far is kept.
+TURN_TIME_LIMIT_SECONDS = 240
+MIN_SECONDS_FOR_FIX = 45
+MIN_SECONDS_FOR_REVIEW = 20
+
+# Context budget. The model's memory (num_ctx) holds the prompt AND the answer; if the prompt is too
+# long, Ollama silently drops its beginning, which may be the house-style rules. So the answer gets a
+# fixed reserve, and the oldest chat history is dropped first when the prompt would not fit.
+DRAFT_MAX_TOKENS = 3072
+REVIEW_OUTPUT_TOKENS = 1024  # Matches the JSON answer cap in the provider.
+DEFAULT_CONTEXT_TOKENS = 8192
+ASCII_CHARS_PER_TOKEN = 3.5  # English text; other scripts are counted as one token per character.
+
+# Notes shown to the user when a step could not finish.
+TIME_LIMIT_WHILE_WRITING = ("The time limit was reached while writing, so the document may be incomplete. "
+                            "Ask me to continue it, or press Regenerate.")
+WRITING_INTERRUPTED = "Writing stopped early ({error}), so the document may be incomplete. Press Regenerate to try again."
+FIX_SKIPPED_TIME = "Automatic fixing was skipped to stay within the time limit."
+FIX_FAILED = "An automatic fix did not finish ({error}), so the earlier draft was kept."
+REVIEW_SKIPPED_TIME = "The review was skipped to stay within the time limit. Press Review to run it."
+REVIEW_FAILED = "The review could not run ({error}). Your draft is kept; press Review to try again."
+TOO_LONG_FOR_MODEL = ("The document and request are too long for the AI to handle in one go "
+                      "(about {tokens:,} tokens; the limit is {budget:,}). Work on one section at a time, "
+                      "or raise OLLAMA_NUM_CTX in .env if the computer has enough memory.")
 
 # How many days ahead the calendar in the prompt covers.
 CALENDAR_DAYS = 14
@@ -91,6 +120,7 @@ class GenerationRequest:
     current_document: str = ""  # The page as it is now, including the user's edits.
     current_template_id: str | None = None
     language: str = "English"
+    context_tokens: int = DEFAULT_CONTEXT_TOKENS  # The model's memory size (OLLAMA_NUM_CTX).
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +170,7 @@ class ResultEvent:
     placeholders: list[str] = field(default_factory=list)
     review_issues: list[ReviewIssue] = field(default_factory=list)
     review_summary: str = ""
+    warnings: list[str] = field(default_factory=list)  # Steps that could not finish (the draft is still kept).
 
 
 LoopEvent = StepEvent | TokenEvent | ResultEvent
@@ -192,18 +223,67 @@ class ReviewOutput(BaseModel):
     summary: str
 
 
-async def ask_structured[T: BaseModel](provider: LLMProvider, messages: list[Message], model: type[T], temperature: float) -> T:
-    """Ask the AI for JSON matching a Pydantic model, retrying once if the answer is broken."""
+async def ask_structured[T: BaseModel](provider: LLMProvider, messages: list[Message], model: type[T], temperature: float,
+                                       deadline: float | None = None) -> T:
+    """Ask the AI for JSON matching a Pydantic model, retrying once if the answer is broken.
+
+    deadline is a time.monotonic() value; the call gives up with a clear message once it passes.
+    """
     last_error: AIResponseError | None = None
     for _ in range(JSON_ATTEMPTS):
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise last_error or AIResponseError("The AI took too long to respond. Please try again.")
         try:
-            data = await provider.chat_json(messages, model.model_json_schema(), temperature)
+            data = await asyncio.wait_for(provider.chat_json(messages, model.model_json_schema(), temperature), remaining)
             return model.model_validate(data)
+        except TimeoutError as error:
+            raise AIResponseError("The AI took too long to respond. Please try again.") from error
         except ValidationError as error:
             last_error = AIResponseError("The AI returned an incomplete answer. Please try again.", detail=str(error))
         except AIResponseError as error:  # Empty, malformed or runaway answer: worth one retry.
             last_error = error
     raise last_error
+
+
+# ---------------------------------------------------------------------------
+# Context budget
+# ---------------------------------------------------------------------------
+def estimate_tokens(text: str) -> int:
+    """Rough token count: English at ~3.5 characters per token, other scripts at one per character."""
+    ascii_chars = sum(1 for c in text if ord(c) < 128)
+    return int(ascii_chars / ASCII_CHARS_PER_TOKEN) + (len(text) - ascii_chars) + 1
+
+
+def _messages_tokens(messages: list[Message]) -> int:
+    """Estimated tokens of a list of chat messages, with a small allowance per message."""
+    return sum(estimate_tokens(m["content"]) + 4 for m in messages)
+
+
+def fit_to_context(request: GenerationRequest) -> GenerationRequest:
+    """Drop the oldest chat history until the largest prompt fits; raise if the request alone is too long."""
+    budget = request.context_tokens - DRAFT_MAX_TOKENS
+    bare = replace(request, history=[])
+    largest_spec = max(request.specs.values(), key=lambda s: len(s.instructions))
+    fixed = max(_messages_tokens(build_draft_messages(bare, largest_spec)), _messages_tokens(build_planner_messages(bare)))
+    if fixed > budget:
+        raise AIResponseError(TOO_LONG_FOR_MODEL.format(tokens=fixed, budget=budget))
+    history = list(request.history)
+    while history and fixed + _messages_tokens(history) > budget:
+        history.pop(0)  # Oldest first; the current document already carries the agreed content.
+    return replace(request, history=history)
+
+
+# Chinese and Japanese are written without spaces; about two characters make one English word.
+CJK_PATTERN = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff]")
+CJK_CHARACTERS_PER_WORD = 2
+
+
+def word_count(text: str) -> int:
+    """Count words in any of the app's languages (spaces for English, Malay and Tamil; characters for Chinese)."""
+    cjk = len(CJK_PATTERN.findall(text))
+    other_words = len(CJK_PATTERN.sub(" ", text).split())
+    return other_words + cjk // CJK_CHARACTERS_PER_WORD
 
 
 # ---------------------------------------------------------------------------
@@ -313,33 +393,69 @@ def build_review_messages(request: GenerationRequest, document: str, user_edited
 # ---------------------------------------------------------------------------
 # The loop
 # ---------------------------------------------------------------------------
-async def _stream_into(provider: LLMProvider, messages: list[Message], temperature: float, reset: bool) -> AsyncIterator[TokenEvent | str]:
-    """Stream text as TokenEvents, then yield the complete text as a final plain string.
+@dataclass(frozen=True)
+class StreamResult:
+    """The complete text of a streamed step, and whether it was cut short (time limit or error)."""
+
+    text: str
+    cut_short: bool = False
+    note: str = ""
+
+
+async def _stream_into(provider: LLMProvider, messages: list[Message], temperature: float, reset: bool,
+                       deadline: float) -> AsyncIterator[TokenEvent | StreamResult]:
+    """Stream text as TokenEvents, then yield a StreamResult with the complete text.
 
     If the model gets stuck repeating itself, the page is cleared and the step is tried once more,
-    slightly warmer so it takes a different path.
+    slightly warmer. If time runs out, or the AI fails after writing something, the text so far
+    is returned as cut short instead of being thrown away.
     """
     for attempt in range(STREAM_ATTEMPTS):
         parts: list[str] = []
         first = True
         try:
-            async for piece in provider.stream_text(messages, temperature + attempt * RETRY_TEMPERATURE_STEP):
-                parts.append(piece)
-                yield TokenEvent(piece, reset=(reset or attempt > 0) and first)
-                first = False
-        except AIResponseError as error:
-            if error.retryable and attempt + 1 < STREAM_ATTEMPTS:
+            stream = provider.stream_text(messages, temperature + attempt * RETRY_TEMPERATURE_STEP, DRAFT_MAX_TOKENS)
+            async with aclosing(stream):
+                iterator = aiter(stream)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    try:
+                        piece = await asyncio.wait_for(anext(iterator), remaining)
+                    except StopAsyncIteration:
+                        break
+                    parts.append(piece)
+                    yield TokenEvent(piece, reset=(reset or attempt > 0) and first)
+                    first = False
+        except TimeoutError:
+            yield StreamResult("".join(parts), cut_short=True, note="time")
+            return
+        except GrimoireError as error:
+            if isinstance(error, AIResponseError) and error.retryable and attempt + 1 < STREAM_ATTEMPTS:
                 continue
+            if parts:  # Keep what was written rather than losing it.
+                yield StreamResult("".join(parts), cut_short=True, note=error.user_message)
+                return
             raise
-        yield "".join(parts)
+        yield StreamResult("".join(parts))
         return
 
 
-async def run_generation(provider: LLMProvider, request: GenerationRequest) -> AsyncIterator[LoopEvent]:
-    """Run Plan -> Draft -> Check -> Fix -> Review for one user turn, yielding events as it goes."""
+async def run_generation(provider: LLMProvider, request: GenerationRequest,
+                         time_limit: float | None = None) -> AsyncIterator[LoopEvent]:
+    """Run Plan -> Draft -> Check -> Fix -> Review for one user turn, yielding events as it goes.
+
+    The whole turn has a time limit. Once a draft exists it is never thrown away: a fix or review that
+    fails or runs out of time is skipped with a note, and the draft is returned as it is.
+    """
+    deadline = time.monotonic() + (time_limit or TURN_TIME_LIMIT_SECONDS)
+    request = fit_to_context(request)
+    warnings: list[str] = []
+
     # 1. Plan: choose the document type and decide whether to ask questions first.
     yield StepEvent("plan", "running")
-    plan = await ask_structured(provider, build_planner_messages(request), PlanOutput, PLAN_TEMPERATURE)
+    plan = await ask_structured(provider, build_planner_messages(request), PlanOutput, PLAN_TEMPERATURE, deadline)
     template_id = plan.template_id if plan.template_id in request.specs else "general"
     spec = request.specs[template_id]
     if not plan.on_topic:
@@ -358,7 +474,7 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
     questions = [q for q in plan.questions if q.strip()][:3]
     # A detailed request always gets a draft: the small planner sometimes asks for facts it already has.
     # Its questions are then shown as optional follow-ups, and gaps become [TO BE CONFIRMED] placeholders.
-    detailed = len(request.user_message.split()) >= MIN_WORDS_TO_DRAFT
+    detailed = word_count(request.user_message) >= MIN_WORDS_TO_DRAFT
     reply = plan.reply
     if not plan.ready and detailed:
         reply = DRAFTED_WITH_QUESTIONS_REPLY.format(name=spec.name) if questions else DRAFTED_REPLY.format(name=spec.name)
@@ -375,13 +491,15 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
 
     # 2. Draft: stream the document onto the page.
     yield StepEvent("draft", "running")
-    document = ""
-    async for item in _stream_into(provider, build_draft_messages(request, spec), DRAFT_TEMPERATURE, reset=True):
+    document, cut_short = "", False
+    async for item in _stream_into(provider, build_draft_messages(request, spec), DRAFT_TEMPERATURE, True, deadline):
         if isinstance(item, TokenEvent):
             yield item
         else:
-            document = clean_output(item)
-    yield StepEvent("draft", "done")
+            document, cut_short = clean_output(item.text), item.cut_short
+            if cut_short:
+                warnings.append(TIME_LIMIT_WHILE_WRITING if item.note == "time" else WRITING_INTERRUPTED.format(error=item.note.rstrip(".")))
+    yield StepEvent("draft", "warning" if cut_short else "done", "Incomplete" if cut_short else "")
 
     # 3 + 4. Check with code; if problems are found, ask the model to fix them (limited attempts).
     rules = DocumentRules(spec.required_headings, spec.required_patterns, request.language)
@@ -394,24 +512,50 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
 
     problems = find_problems(document)
     attempt = 0
-    while problems and attempt < MAX_FIX_ATTEMPTS:
+    while problems and attempt < MAX_FIX_ATTEMPTS and not cut_short:
+        if deadline - time.monotonic() < MIN_SECONDS_FOR_FIX:
+            warnings.append(FIX_SKIPPED_TIME)
+            break
         attempt += 1
         yield StepEvent("check", "warning", f"{len(problems)} problem(s) found")
         yield StepEvent("fix", "running", f"Attempt {attempt} of {MAX_FIX_ATTEMPTS}")
-        async for item in _stream_into(provider, build_fix_messages(request, spec, document, problems), FIX_TEMPERATURE, reset=True):
-            if isinstance(item, TokenEvent):
-                yield item
-            else:
-                document = clean_output(item)
+        fixed: StreamResult | None = None
+        try:
+            async for item in _stream_into(provider, build_fix_messages(request, spec, document, problems), FIX_TEMPERATURE, True, deadline):
+                if isinstance(item, TokenEvent):
+                    yield item
+                else:
+                    fixed = item
+        except GrimoireError as error:
+            fixed = StreamResult("", cut_short=True, note=error.user_message)
+        if fixed is None or fixed.cut_short:  # Keep the previous complete draft (the result puts it back on the page).
+            note = "time limit reached" if fixed and fixed.note == "time" else (fixed.note.rstrip(".") if fixed else "no answer")
+            warnings.append(FIX_FAILED.format(error=note))
+            yield StepEvent("fix", "warning", "Kept the earlier draft")
+            break
+        document = clean_output(fixed.text)
         yield StepEvent("fix", "done")
         problems = find_problems(document)
     yield StepEvent("check", "warning" if problems else "done", f"{len(problems)} problem(s) left" if problems else "All checks passed")
 
     # 5. Review: an independent pass looking for contradictions and invented details.
-    yield StepEvent("review", "running")
-    review = await ask_structured(provider, build_review_messages(request, document), ReviewOutput, REVIEW_TEMPERATURE)
-    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
-    yield StepEvent("review", "warning" if issues else "done", f"{len(issues)} issue(s)" if issues else "No issues")
+    issues: list[ReviewIssue] = []
+    summary = ""
+    if cut_short:
+        pass  # Reviewing an incomplete document would only report that it is incomplete.
+    elif deadline - time.monotonic() < MIN_SECONDS_FOR_REVIEW:
+        warnings.append(REVIEW_SKIPPED_TIME)
+        yield StepEvent("review", "warning", "Skipped")
+    else:
+        yield StepEvent("review", "running")
+        try:
+            review = await ask_structured(provider, build_review_messages(request, document), ReviewOutput, REVIEW_TEMPERATURE, deadline)
+            issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
+            summary = review.summary
+            yield StepEvent("review", "warning" if issues else "done", f"{len(issues)} issue(s)" if issues else "No issues")
+        except GrimoireError as error:
+            warnings.append(REVIEW_FAILED.format(error=error.user_message.rstrip(".")))
+            yield StepEvent("review", "warning", "Could not run")
 
     yield ResultEvent(
         reply=reply,
@@ -422,7 +566,8 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest) -> A
         unresolved_problems=problems,
         placeholders=find_placeholders(document),
         review_issues=issues,
-        review_summary=review.summary,
+        review_summary=summary,
+        warnings=warnings,
     )
 
 
@@ -433,23 +578,32 @@ async def review_document(provider: LLMProvider, request: GenerationRequest) -> 
     Grounding checks are skipped because the user may have typed new details straight into the page.
     """
     document = request.current_document
+    budget = request.context_tokens - REVIEW_OUTPUT_TOKENS
+    needed = _messages_tokens(build_review_messages(request, document, user_edited=True))
+    if needed > budget:
+        raise AIResponseError(TOO_LONG_FOR_MODEL.format(tokens=needed, budget=budget))
     spec = request.specs.get(request.current_template_id or "", request.specs["general"])
     problems = check_document(document, DocumentRules(spec.required_headings, spec.required_patterns, request.language))
-    review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE)
+    deadline = time.monotonic() + TURN_TIME_LIMIT_SECONDS
+    review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE, deadline)
     issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
     return ReviewReport(problems=problems, placeholders=find_placeholders(document), issues=issues, summary=review.summary)
 
 
 DETAILS_TEMPERATURE = 0.1
+# Title, company and topic are near the top, so only the start of a long document is sent.
+DETAILS_MAX_CHARS = 6000
+DETAILS_TIME_LIMIT_SECONDS = 60
 
 
 async def suggest_details(provider: LLMProvider, document: str, organisation: str) -> DetailsOutput:
     """Suggest a title, company and topic for filing a finished document (the user confirms them)."""
     messages: list[Message] = [
         {"role": "system", "content": DETAILS_PROMPT.format(organisation=organisation)},
-        {"role": "user", "content": f"Document:\n---\n{document}\n---"},
+        {"role": "user", "content": f"Document:\n---\n{document[:DETAILS_MAX_CHARS]}\n---"},
     ]
-    details = await ask_structured(provider, messages, DetailsOutput, DETAILS_TEMPERATURE)
+    deadline = time.monotonic() + DETAILS_TIME_LIMIT_SECONDS
+    details = await ask_structured(provider, messages, DetailsOutput, DETAILS_TEMPERATURE, deadline)
     # The company must actually appear in the document; otherwise the model made it up.
     company = details.company.strip()
     if company and company.lower() not in document.lower():

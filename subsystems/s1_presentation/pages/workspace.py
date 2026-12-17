@@ -170,6 +170,7 @@ class Workspace:
 
     async def new_chat(self) -> None:
         """Start a new chat with a blank page."""
+        touch()
         if self._busy():
             return
         chat = chats.start_chat(self.user, self.language)
@@ -177,6 +178,7 @@ class Workspace:
 
     async def open_chat(self, chat_id: int) -> None:
         """Show a chat's messages and restore its draft (from this browser, or the AI's last version)."""
+        touch()
         if self._busy():
             return
         try:
@@ -225,6 +227,7 @@ class Workspace:
 
     async def delete_chat(self, chat_id: int, dialog) -> None:
         """Delete the chat and its local draft, then move to another chat."""
+        touch()
         dialog.close()
         chats.delete_my_chat(self.user, chat_id)
         ui.run_javascript(f"localStorage.removeItem({json.dumps(draft_key(self.user.id, chat_id))})")
@@ -241,6 +244,7 @@ class Workspace:
 
     def change_language(self, event) -> None:
         """Save the chosen document language for this chat."""
+        touch()
         if self.chat_id is None or event.value == self.language:
             return
         self.language = event.value
@@ -282,6 +286,8 @@ class Workspace:
                         ui.label(f"[{issue.severity}] {issue.problem} Suggestion: {issue.suggestion}").classes("text-sm")
                 elif result.review_summary and not result.needs_input:
                     ui.label(f"Review: {result.review_summary}").classes("text-sm text-green-700 mt-1")
+                for warning in result.warnings:
+                    ui.label(warning).classes("text-sm text-orange-700 mt-1")
         self._scroll_down()
 
     def _show_error(self, message: str) -> None:
@@ -304,6 +310,7 @@ class Workspace:
 
     async def regenerate(self) -> None:
         """Run the last request again from the page as it was before the AI changed it."""
+        touch()
         if self.last_request is None or self._busy():
             return
         text, page_before = self.last_request
@@ -314,6 +321,7 @@ class Workspace:
 
     async def review_page(self) -> None:
         """Run the code checks and the AI reviewer on the page as it is now, and show the findings."""
+        touch()
         if self._busy() or self.chat_id is None:
             return
         page = self.editor.value or ""
@@ -355,6 +363,7 @@ class Workspace:
     # ------------------------------------------------------------------ finalize
     async def open_finalize(self) -> None:
         """Ask the user to confirm the filing details, then save permanently and download."""
+        touch()
         if self._busy() or self.chat_id is None:
             return
         page = self.editor.value or ""
@@ -470,6 +479,7 @@ class Workspace:
 
     def show_templates(self) -> None:
         """Show the available document types; picking one starts the request in the input box."""
+        touch()
         with ui.dialog() as dialog, ui.card().classes("w-[640px] max-w-full"):
             ui.label("Document templates").classes("text-lg font-semibold")
             ui.label("Pick one to start, or just describe what you need in the chat.").classes("text-sm text-gray-500")
@@ -510,6 +520,7 @@ class Workspace:
         page_before = self.editor.value or ""
         buffer, last_render = "", 0.0
         result: ResultEvent | None = None
+        failed = False
         try:
             current_md = await run.io_bound(doc_editor.html_to_markdown, page_before)
             history = self._history_for(text, regenerate)
@@ -524,8 +535,9 @@ class Workspace:
                 elif isinstance(event, ResultEvent):
                     result = event
                 elif isinstance(event, ErrorEvent):
-                    self._set_page(page_before)  # Undo any half-written text.
+                    self._set_page(page_before)  # Nothing usable was written: restore the page.
                     self._show_error(event.message)
+                    failed = True
         except asyncio.CancelledError:
             for chip in self.steps.values():
                 if chip.props.get("icon") == STEP_STYLE["running"][0]:
@@ -545,11 +557,19 @@ class Workspace:
         except GrimoireError as error:
             self._set_page(page_before)
             self._show_error(error.user_message)
+            failed = True
         except Exception:
             self._set_page(page_before)
             self._show_error("Something unexpected went wrong. Please try again.")
+            failed = True
         if result is not None:
             self._apply_result(text, regenerate, result, page_before)
+        elif failed and not regenerate:
+            # Keep the request in the chat history even though it failed, so it is not lost on reload.
+            try:
+                chats.save_turn(self.user, self.chat_id, text, "")
+            except GrimoireError as error:
+                self._show_error(error.user_message)
         self._set_busy(False)
 
     def _history_for(self, text: str, regenerate: bool) -> list[dict]:
@@ -604,6 +624,7 @@ class Workspace:
 
     def undo(self) -> None:
         """Go back one step (an AI change or a group of typing)."""
+        touch()
         page = self.history.undo()
         if page is not None:
             self._set_page(page)
@@ -612,6 +633,7 @@ class Workspace:
 
     def redo(self) -> None:
         """Re-apply the step that was undone."""
+        touch()
         page = self.history.redo()
         if page is not None:
             self._set_page(page)
@@ -702,6 +724,7 @@ def register() -> None:
         user = current_user()
         if user is None:
             return RedirectResponse("/login")
+        touch()  # Opening the page counts as activity.
         workspace = Workspace(user)
         workspace.build()
         await ui.context.client.connected()

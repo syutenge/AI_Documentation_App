@@ -43,7 +43,7 @@ def html_to_markdown(html: str) -> str:
     if not html.strip():
         return ""
     try:
-        text = pypandoc.convert_text(sanitize_html(html), "gfm-raw_html", format="html", extra_args=["--wrap=none"])
+        text = pypandoc.convert_text(sanitize_html(html), "gfm-raw_html", format="html", extra_args=["--wrap=none", "--sandbox"])
     except (OSError, RuntimeError) as error:
         raise ExportError("Could not read the document from the editor.", detail=str(error)) from error
     text = text.replace("\r\n", "\n")  # Pandoc on Windows uses CRLF line endings.

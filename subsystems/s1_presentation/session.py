@@ -35,7 +35,11 @@ def seconds_left() -> float:
 
 
 def current_user() -> CurrentUser | None:
-    """Return the logged-in user, or None if not logged in, timed out or deactivated."""
+    """Return the logged-in user, or None if not logged in, timed out or deactivated.
+
+    This only checks the session; it does not count as activity. Pages and actions call touch()
+    themselves, so a timer that checks the session cannot keep an idle tab logged in forever.
+    """
     user_id = app.storage.user.get("user_id")
     if user_id is None:
         return None
@@ -46,5 +50,4 @@ def current_user() -> CurrentUser | None:
     if user is None:
         log_out()
         return None
-    touch()
     return user

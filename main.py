@@ -7,6 +7,7 @@ from nicegui import ui
 from core.config import settings
 from subsystems.s1_presentation.pages import admin, login, status, workspace
 from subsystems.s2_gateway.orchestrator import startup
+from subsystems.s5_records.privacy import install_log_masking
 
 
 def prepare_folders() -> None:
@@ -22,6 +23,7 @@ def storage_secret() -> str:
     return secrets.token_hex(32)  # Sessions reset on restart; the status page warns about this.
 
 
+install_log_masking()  # Before anything logs: NRICs never reach the console or log files.
 prepare_folders()
 for startup_message in startup():
     print(startup_message)

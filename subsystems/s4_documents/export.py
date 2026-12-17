@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,11 +21,13 @@ from core.errors import ExportError
 
 logger = logging.getLogger("grimoire.export")
 
-ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ASSETS_DIR = PROJECT_ROOT / "assets"
 REFERENCE_DOCX = ASSETS_DIR / "reference.docx"
 
-# Word's code for "save as PDF".
-WORD_PDF_FORMAT = 17
+# Longest a Word conversion may take before its private Word instance is stopped.
+WORD_TIMEOUT_SECONDS = 90
+WORD_PID_PREFIX = "WORD_PID"  # Must match subsystems/s4_documents/word_pdf.py.
 # Converting is memory-hungry, so only one conversion runs at a time.
 _CONVERT_LOCK = threading.Lock()
 LIBREOFFICE_TIMEOUT_SECONDS = 120
@@ -34,6 +37,9 @@ LIBREOFFICE_PATHS = [
     "/Applications/LibreOffice.app/Contents/MacOS/soffice",
 ]
 MAX_SLUG_LENGTH = 40
+# Pandoc must never read files or fetch URLs named in a document: an image path such as
+# C:/somewhere/file.png would otherwise be copied into the exported DOCX. --sandbox forbids that.
+PANDOC_SAFETY_ARGS = ["--sandbox"]
 
 
 @dataclass(frozen=True)
@@ -83,7 +89,7 @@ def render_docx(markdown: str, output: Path, properties: DocumentProperties) -> 
     try:
         pypandoc.convert_text(
             markdown, "docx", format="gfm", outputfile=str(output),
-            extra_args=[f"--reference-doc={REFERENCE_DOCX}"],
+            extra_args=[f"--reference-doc={REFERENCE_DOCX}", *PANDOC_SAFETY_ARGS],
         )
     except (RuntimeError, OSError) as error:
         raise ExportError("Could not create the Word document.", detail=str(error)) from error
@@ -104,25 +110,62 @@ def render_docx(markdown: str, output: Path, properties: DocumentProperties) -> 
 
 
 def _pdf_with_word(docx: Path, pdf: Path) -> None:
-    """Convert with a private, hidden Word instance (never touches Word windows the user has open)."""
-    import pythoncom  # Windows only; imported here so the module loads on other systems.
-    import win32com.client
+    """Convert with a private, hidden Word instance in a child process, stopping it if it hangs.
 
-    pythoncom.CoInitialize()  # Needed because this runs in a worker thread.
-    word = None
+    Word can freeze on a hidden dialog (licence, recovery, safe mode). Running it in a child process
+    with a time limit means one stuck Word cannot block every later export, and only that private
+    Word instance is ended, never Word windows the user has open.
+    """
+    started = time.time()
+    process = subprocess.Popen(
+        [sys.executable, "-m", "subsystems.s4_documents.word_pdf", str(docx), str(pdf)],
+        cwd=PROJECT_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     try:
-        word = win32com.client.DispatchEx("Word.Application")  # DispatchEx = a new, separate Word process.
-        word.Visible = False
-        word.DisplayAlerts = 0
-        document = word.Documents.Open(str(docx.resolve()), ReadOnly=True, AddToRecentFiles=False)
-        try:
-            document.SaveAs(str(pdf.resolve()), FileFormat=WORD_PDF_FORMAT)
-        finally:
-            document.Close(0)
-    finally:
-        if word is not None:
-            word.Quit()
-        pythoncom.CoUninitialize()
+        output, errors = process.communicate(timeout=WORD_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        output, errors = process.communicate()
+        if not _end_word(output):  # Stopped before Word reported its id: find it another way.
+            _end_new_automation_word(started)
+        raise RuntimeError(f"Word did not finish within {WORD_TIMEOUT_SECONDS} seconds and was stopped.")
+    if process.returncode != 0:
+        _end_word(output)  # Normally Word has quit already; this only cleans up after a crash.
+        raise RuntimeError(f"Word conversion failed: {errors.strip()[-300:]}")
+
+
+def _end_word(output: str) -> bool:
+    """End the private Word instance whose process id the child printed; return False if none was printed."""
+    for line in output.splitlines():
+        if line.startswith(f"{WORD_PID_PREFIX} "):
+            pid = line.split()[1]
+            if pid.isdigit() and int(pid) > 0:
+                subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, check=False)
+                return True
+    return False
+
+
+def _end_new_automation_word(started: float) -> None:
+    """End Word instances started by automation (not by a person) since `started`.
+
+    Word opened by a person has no "-Embedding" argument, so the user's own documents are never touched.
+    """
+    time.sleep(1)  # Let a Word that was still starting appear in the process list.
+    query = ("Get-CimInstance Win32_Process -Filter \"Name='WINWORD.EXE'\" | "
+             "Select-Object ProcessId, CommandLine, @{n='Started';e={[DateTimeOffset]$_.CreationDate}} | "
+             "ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId, $_.Started.ToUnixTimeSeconds(), $_.CommandLine }")
+    try:
+        listing = subprocess.run(["powershell.exe", "-NoProfile", "-Command", query], capture_output=True,
+                                 text=True, timeout=30, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Could not look for a stuck Word process")
+        return
+    for line in listing.splitlines():
+        pid, _, rest = line.partition("|")
+        created, _, command = rest.partition("|")
+        if pid.isdigit() and created.isdigit() and "-Embedding" in command and int(created) >= int(started) - 1:
+            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, check=False)
 
 
 def _find_libreoffice() -> str | None:

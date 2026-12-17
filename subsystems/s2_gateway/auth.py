@@ -12,9 +12,16 @@ from core.errors import AuthError
 from subsystems.s5_records import repositories as repo
 from subsystems.s5_records.models import ROLE_ADMIN, ROLE_USER, User
 
-# Lock an account for LOCKOUT_SECONDS after MAX_FAILED_LOGINS wrong passwords within that window.
+# Lockout is per username AND computer (IP address): five wrong passwords lock that username for
+# that computer only, so a stranger cannot lock the admin out of their own computer.
 MAX_FAILED_LOGINS = 5
 LOCKOUT_SECONDS = 5 * 60
+# Separately, one computer that fails too often across any usernames (password spraying) is blocked.
+MAX_FAILURES_PER_IP = 20
+IP_WINDOW_SECONDS = 15 * 60
+# Upper limit on remembered usernames/computers, so random usernames cannot fill the memory.
+MAX_TRACKED_KEYS = 10_000
+LOCAL_IP = "local"
 
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_BYTES = 72  # bcrypt only uses the first 72 bytes, so longer passwords are refused.
@@ -86,66 +93,103 @@ def password_problem(password: str, username: str = "") -> str | None:
 # Login with lockout
 # ---------------------------------------------------------------------------
 class LoginGuard:
-    """Counts failed logins per username in memory and blocks further attempts for a while."""
+    """Counts failed logins in memory, per username-and-computer and per computer, and blocks for a while."""
 
-    def __init__(self, max_failures: int = MAX_FAILED_LOGINS, lockout_seconds: int = LOCKOUT_SECONDS):
+    def __init__(self, max_failures: int = MAX_FAILED_LOGINS, lockout_seconds: int = LOCKOUT_SECONDS,
+                 max_ip_failures: int = MAX_FAILURES_PER_IP, ip_window_seconds: int = IP_WINDOW_SECONDS):
         """Create an empty guard with the given limits."""
         self.max_failures = max_failures
         self.lockout_seconds = lockout_seconds
+        self.max_ip_failures = max_ip_failures
+        self.ip_window_seconds = ip_window_seconds
         self._failures: dict[str, list[float]] = {}
         self._lock = threading.Lock()
 
-    def _recent(self, key: str, now: float) -> list[float]:
-        """Return failure times for this username that are still inside the lockout window."""
-        return [t for t in self._failures.get(key, []) if now - t < self.lockout_seconds]
+    @staticmethod
+    def _pair_key(username: str, ip: str) -> str:
+        """Key for one username tried from one computer."""
+        return f"user:{username.lower()}|{ip}"
 
-    def seconds_locked(self, username: str, now: float | None = None) -> int:
-        """Return how many seconds this username is still locked out (0 if not locked)."""
+    @staticmethod
+    def _ip_key(ip: str) -> str:
+        """Key for all attempts from one computer."""
+        return f"ip:{ip}"
+
+    def _recent(self, key: str, now: float, window: float) -> list[float]:
+        """Return failure times for a key that are still inside the window."""
+        return [t for t in self._failures.get(key, []) if now - t < window]
+
+    def _wait(self, key: str, now: float, limit: int, window: float) -> int:
+        """Seconds until a key is allowed again (0 if it is not blocked)."""
+        recent = self._recent(key, now, window)
+        if len(recent) < limit:
+            return 0
+        return max(0, int(window - (now - recent[-limit])) + 1)
+
+    def seconds_locked(self, username: str, ip: str = LOCAL_IP, now: float | None = None) -> int:
+        """Return how many seconds this username is locked for this computer (0 if not locked)."""
         now = now or time.time()
         with self._lock:
-            recent = self._recent(username.lower(), now)
-            if len(recent) < self.max_failures:
-                return 0
-            return max(0, int(self.lockout_seconds - (now - recent[0])) + 1)
+            return max(
+                self._wait(self._pair_key(username, ip), now, self.max_failures, self.lockout_seconds),
+                self._wait(self._ip_key(ip), now, self.max_ip_failures, self.ip_window_seconds),
+            )
 
-    def record_failure(self, username: str, now: float | None = None) -> None:
-        """Remember one failed attempt."""
+    def record_failure(self, username: str, ip: str = LOCAL_IP, now: float | None = None) -> None:
+        """Remember one failed attempt for the username-and-computer and for the computer."""
         now = now or time.time()
         with self._lock:
-            key = username.lower()
-            self._failures[key] = [*self._recent(key, now), now]
+            if len(self._failures) >= MAX_TRACKED_KEYS:
+                self._prune(now)
+            for key, window in ((self._pair_key(username, ip), self.lockout_seconds),
+                                (self._ip_key(ip), self.ip_window_seconds)):
+                self._failures[key] = [*self._recent(key, now, window), now]
 
-    def reset(self, username: str) -> None:
-        """Forget failures after a successful login."""
+    def _prune(self, now: float) -> None:
+        """Forget expired entries; if still too many, forget the oldest ones."""
+        longest = max(self.lockout_seconds, self.ip_window_seconds)
+        self._failures = {k: v for k, v in self._failures.items() if v and now - v[-1] < longest}
+        if len(self._failures) >= MAX_TRACKED_KEYS:
+            oldest_first = sorted(self._failures, key=lambda k: self._failures[k][-1])
+            for key in oldest_first[: len(oldest_first) // 2]:
+                del self._failures[key]
+
+    def reset(self, username: str, ip: str = LOCAL_IP) -> None:
+        """Forget a username's failures from this computer after a successful login."""
         with self._lock:
-            self._failures.pop(username.lower(), None)
+            self._failures.pop(self._pair_key(username, ip), None)
+
+    def clear(self) -> None:
+        """Forget everything (used by tests)."""
+        with self._lock:
+            self._failures.clear()
 
 
 login_guard = LoginGuard()
 
 
-def authenticate(username: str, password: str) -> CurrentUser:
-    """Check a username and password, returning the user or raising AuthError with a safe message."""
+def authenticate(username: str, password: str, ip: str = LOCAL_IP) -> CurrentUser:
+    """Check a username and password from a computer (IP), returning the user or raising AuthError."""
     username = username.strip()
     if not username or not password:
         raise AuthError("Please enter your username and password.")
-    locked_for = login_guard.seconds_locked(username)
+    locked_for = login_guard.seconds_locked(username, ip)
     if locked_for:
         raise AuthError(f"Too many failed attempts. Try again in {locked_for // 60 + 1} minute(s).")
 
     user = repo.get_user_by_username(username)
     if user is None:
         verify_password(password, _DUMMY_HASH.decode("ascii"))  # Same delay as a real check.
-        login_guard.record_failure(username)
+        login_guard.record_failure(username, ip)
         raise AuthError(LOGIN_FAILED_MESSAGE)
     if not verify_password(password, user.password_hash):
-        login_guard.record_failure(username)
+        login_guard.record_failure(username, ip)
         repo.log_action(user.id, "login_failed")
         raise AuthError(LOGIN_FAILED_MESSAGE)
     if not user.is_active:
         raise AuthError("This account has been deactivated. Please contact your administrator.")
 
-    login_guard.reset(username)
+    login_guard.reset(username, ip)
     repo.record_login(user.id)
     repo.log_action(user.id, "login")
     return _to_current_user(user)
@@ -160,7 +204,7 @@ def is_session_expired(last_activity: float, now: float | None = None, timeout_m
     """True if the user has been inactive for longer than the session timeout."""
     now = now or time.time()
     minutes = timeout_minutes if timeout_minutes is not None else settings.session_timeout_minutes
-    return now - last_activity > minutes * 60
+    return now - last_activity >= minutes * 60  # Same boundary as seconds_left() <= 0.
 
 
 def get_active_user(user_id: int) -> CurrentUser | None:

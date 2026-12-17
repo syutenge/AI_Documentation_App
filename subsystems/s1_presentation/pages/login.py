@@ -1,5 +1,6 @@
 """Login page."""
 
+from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
@@ -12,17 +13,19 @@ def register() -> None:
     """Register the login page at /login."""
 
     @ui.page("/login", title="Grimoire - Log in")
-    def login_page(expired: str = "") -> RedirectResponse | None:
+    def login_page(request: Request, expired: str = "") -> RedirectResponse | None:
         """Show the login form, or go straight to the workspace if already logged in."""
         if current_user() is not None:
             return RedirectResponse("/")
+        # The computer's address, used so failed logins only lock out the computer they came from.
+        ip = request.client.host if request.client else "unknown"
 
         async def try_login() -> None:
             """Check the credentials without blocking the page, then open the workspace."""
             error_label.set_text("")
             button.props("loading")
             try:
-                user = await run.io_bound(authenticate, username.value, password.value)
+                user = await run.io_bound(authenticate, username.value, password.value, ip)
             except AuthError as error:
                 error_label.set_text(error.user_message)
                 password.set_value("")

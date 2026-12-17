@@ -41,8 +41,8 @@ class LLMProvider(ABC):
         """Check that the AI service is reachable and the configured model is available."""
 
     @abstractmethod
-    def stream_text(self, messages: list[Message], temperature: float) -> AsyncIterator[str]:
-        """Stream a plain-text answer piece by piece."""
+    def stream_text(self, messages: list[Message], temperature: float, max_tokens: int | None = None) -> AsyncIterator[str]:
+        """Stream a plain-text answer piece by piece, stopping after max_tokens if given."""
 
     @abstractmethod
     async def chat_json(self, messages: list[Message], schema: dict, temperature: float) -> dict:
@@ -99,8 +99,11 @@ class OllamaProvider(LLMProvider):
             )
         return AIResponseError("Something went wrong while talking to the AI.", detail=repr(error))
 
-    async def stream_text(self, messages: list[Message], temperature: float) -> AsyncIterator[str]:
+    async def stream_text(self, messages: list[Message], temperature: float, max_tokens: int | None = None) -> AsyncIterator[str]:
         """Stream a plain-text answer piece by piece, with thinking turned off for speed."""
+        options = self._options(temperature)
+        if max_tokens:
+            options["num_predict"] = max_tokens
         received_any = False
         try:
             stream = await self.async_client.chat(
@@ -108,7 +111,7 @@ class OllamaProvider(LLMProvider):
                 messages=messages,
                 stream=True,
                 think=False,
-                options=self._options(temperature),
+                options=options,
                 keep_alive=KEEP_ALIVE,
             )
             async for part in stream:

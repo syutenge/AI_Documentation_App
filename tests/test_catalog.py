@@ -54,7 +54,7 @@ class FakeReviewer(LLMProvider):
         """Always healthy."""
         return ProviderStatus(True, "ok")
 
-    async def stream_text(self, messages, temperature):
+    async def stream_text(self, messages, temperature, max_tokens=None):
         """Not used by the review."""
         yield ""
 

@@ -334,5 +334,6 @@ def register() -> None:
             return RedirectResponse("/login")
         if not user.is_admin:
             return RedirectResponse("/")
+        touch()  # Opening the page counts as activity.
         AdminPage(user).build()
         return None

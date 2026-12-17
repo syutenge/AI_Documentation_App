@@ -31,6 +31,12 @@ HISTORY_LIMIT = 8
 
 SUPPORTED_LANGUAGES = ["English", "Chinese (Simplified)", "Tamil", "Bahasa Melayu"]
 
+# Longest message accepted in the chat (about 1,300 English words); longer pastes would crowd out
+# the house-style rules in the model's memory.
+MAX_REQUEST_CHARS = 8000
+# For the on-demand review, only the most recent part of everything the user asked is sent.
+REVIEW_REQUEST_CHARS = 4000
+
 
 @dataclass(frozen=True)
 class SystemStatus:
@@ -94,6 +100,10 @@ async def generate(
     if not user_message.strip():
         yield ErrorEvent("Please type a request first.")
         return
+    if len(user_message) > MAX_REQUEST_CHARS:
+        yield ErrorEvent(f"Your message is too long ({len(user_message):,} characters). Please keep it under "
+                         f"{MAX_REQUEST_CHARS:,} characters, or send long notes in parts.")
+        return
     request = GenerationRequest(
         user_message=mask_nric(user_message.strip()),
         specs=document_specs(),
@@ -102,6 +112,7 @@ async def generate(
         current_document=mask_nric(current_document),
         current_template_id=current_template_id,
         language=language if language in SUPPORTED_LANGUAGES else "English",
+        context_tokens=settings.ollama_num_ctx,
     )
     try:
         async for event in run_generation(get_provider(), request):
@@ -136,12 +147,13 @@ async def review(
         return ErrorEvent("The page is empty. Ask for a document first.")
     requests = [m["content"] for m in (history or []) if m["role"] == "user"]
     request = GenerationRequest(
-        user_message=mask_nric("\n".join(requests) or "(no request: the user wrote this document themselves)"),
+        user_message=mask_nric("\n".join(requests)[-REVIEW_REQUEST_CHARS:] or "(no request: the user wrote this document themselves)"),
         specs=document_specs(),
         organisation=ORGANISATION_NAME,
         current_document=mask_nric(current_document),
         current_template_id=template_id,
         language=language if language in SUPPORTED_LANGUAGES else "English",
+        context_tokens=settings.ollama_num_ctx,
     )
     try:
         return await review_document(get_provider(), request)
