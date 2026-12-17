@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from core.config import settings
-from core.errors import AuthError
+from core.errors import NotFoundError
 from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s2_gateway.library import LibraryRow, VersionInfo
@@ -31,7 +31,7 @@ def _own_document(user: CurrentUser, document_id: int):
     """Return the document if this user finalized it; otherwise refuse without saying whether it exists."""
     document = repo.get_document(document_id)
     if document is None or document.user_id != user.id:
-        raise AuthError("That document does not exist or is not yours.")
+        raise NotFoundError("That document does not exist or is not yours.")
     return document
 
 
@@ -68,9 +68,16 @@ def my_preview(user: CurrentUser, version_id: int) -> str:
     """Return one of the user's finalized versions as safe HTML."""
     version = repo.get_version(version_id)
     if version is None:
-        raise AuthError("That version does not exist.")
+        raise NotFoundError("That version does not exist.")
     _own_document(user, version.document_id)
     return lib.preview_html(version_id)
+
+
+def my_version_text(user: CurrentUser, version_id: int) -> lib.VersionText:
+    """Return the Markdown text of one of the user's finalized versions."""
+    text = lib.version_text(version_id)
+    _own_document(user, text.document_id)
+    return text
 
 
 def my_file(user: CurrentUser, file_id: int):

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from core.config import settings
-from core.errors import AuthError, ExportError
+from core.errors import ExportError, NotFoundError
 from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser, require_admin
 from subsystems.s2_gateway.library import FileInfo, LibraryRow, VersionInfo, group_by_month  # noqa: F401 (used by the page)
@@ -120,7 +120,7 @@ def versions(admin: CurrentUser, document_id: int) -> list[VersionInfo]:
     """Return every version of a document with its downloadable files, newest first."""
     require_admin(admin)
     if repo.get_document(document_id) is None:
-        raise AuthError("That document does not exist.")
+        raise NotFoundError("That document does not exist.")
     return lib.versions_of(document_id)
 
 
@@ -128,6 +128,12 @@ def version_preview(admin: CurrentUser, version_id: int) -> str:
     """Return a finalized version as safe HTML for reading in the browser."""
     require_admin(admin)
     return lib.preview_html(version_id)
+
+
+def version_text(admin: CurrentUser, version_id: int) -> lib.VersionText:
+    """Return the Markdown text of any finalized version."""
+    require_admin(admin)
+    return lib.version_text(version_id)
 
 
 def file_for_download(admin: CurrentUser, file_id: int):

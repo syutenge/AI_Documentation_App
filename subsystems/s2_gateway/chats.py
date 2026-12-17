@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from core.errors import AuthError
+from core.errors import NotFoundError
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s3_ai.provider import Message
 from subsystems.s5_records import repositories as repo
@@ -44,7 +44,7 @@ def _owned_chat(user: CurrentUser, chat_id: int) -> Chat:
     """Return the chat if this user owns it, otherwise raise (admins cannot open other users' chats)."""
     chat = repo.get_chat(chat_id, user.id)
     if chat is None:
-        raise AuthError("That chat does not exist or is not yours.")
+        raise NotFoundError("That chat does not exist or is not yours.")
     return chat
 
 

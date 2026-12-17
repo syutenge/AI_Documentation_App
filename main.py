@@ -2,9 +2,10 @@
 
 import secrets
 
-from nicegui import ui
+from nicegui import app, ui
 
 from core.config import settings
+from subsystems.s1_presentation.api import create_api
 from subsystems.s1_presentation.pages import admin, login, my_documents, password, status, workspace
 from subsystems.s2_gateway.orchestrator import startup
 from subsystems.s5_records.privacy import install_log_masking
@@ -47,6 +48,7 @@ workspace.register()
 admin.register()
 password.register()
 my_documents.register()
+app.mount("/api", create_api())  # REST API, documented at /api/docs.
 status.register()
 
 if __name__ in {"__main__", "__mp_main__"}:

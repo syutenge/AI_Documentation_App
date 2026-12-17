@@ -12,9 +12,9 @@
 | 5 | Finalize and export: DOCX, PDF, versioned append-only records | Done |
 | 6 | Admin: library, users, activity log, backups | Done |
 | 6d | Hardening: fixes from the code review below | Done |
-| 8 | Quality and submission: evaluation set, language checks, README examples, fresh-clone test | Required, after 6b and 6c |
+| **8** | **Quality and submission: evaluation set, language checks, README examples, fresh-clone test** | **Next (required)** |
 | 6b | "My documents" page, admin dashboard, Excel export | Done |
-| **6c** | **REST API (`/api/v1`) with token auth and tests** | **Next** |
+| 6c | REST API (`/api/v1`) with token auth and tests | Done |
 | 7 | Construction templates (AI, SOI, payment certificate, register) | Optional |
 | 9 | Presentation | Day 9–10 |
 

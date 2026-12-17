@@ -31,6 +31,7 @@ Office staff spend hours turning meeting notes, emails and site observations int
 - **My documents:** every user can find, read and download their own finalized documents, and start a **new version** of one. The old version stays exactly as it was.
 - **Admin dashboard:** totals, documents finalized per month, and the most used types, authors and languages.
 - **Excel export:** the document list (with the current filters) and the activity log export to `.xlsx`. Cells are always saved as text, so Excel never runs a title as a formula.
+- **REST API:** other programs can generate documents and read the finalized records at `/api/v1`, with token login, the same permissions as the website, and interactive documentation at `/api/docs` (see below).
 - **Activity log and backups:** an audit trail of logins, account changes, finalizations and downloads; one-click or scheduled backups of the database and exported files.
 - **Privacy:** runs 100% locally; NRIC numbers are masked automatically; the AI never performs arithmetic (code does).
 
@@ -64,8 +65,8 @@ Grimoire is a modular application split into five subsystems with strict boundar
 
 | Subsystem | Responsibility |
 |---|---|
-| `s1_presentation` | NiceGUI pages only — no database or AI calls |
-| `s2_gateway` | Orchestrates workflows, authentication, sessions, REST API |
+| `s1_presentation` | Two front ends: the NiceGUI pages and the REST API (`/api/v1`). Neither touches the database or the AI directly |
+| `s2_gateway` | Orchestrates workflows, authentication, sessions and API tokens, permission checks |
 | `s3_ai` | System prompts, Ollama provider, generation loop, validators |
 | `s4_documents` | Template catalog, DOCX/PDF/XLSX rendering, calculators |
 | `s5_records` | Database models, repositories, audit log, privacy (NRIC masking) |
@@ -128,6 +129,21 @@ User request / rough notes
    ```powershell
    python -m scripts.reset_admin admin
    ```
+
+### Using the REST API
+
+With Grimoire running, open http://127.0.0.1:8080/api/docs to see and try every endpoint (the page loads its styling from the internet). From PowerShell:
+
+```powershell
+$login = Invoke-RestMethod -Method Post http://127.0.0.1:8080/api/v1/auth/token -ContentType "application/json" -Body '{"username":"admin","password":"<your password>"}'
+$auth = @{ Authorization = "Bearer $($login.access_token)" }
+Invoke-RestMethod http://127.0.0.1:8080/api/v1/documents -Headers $auth
+Invoke-RestMethod -Method Post http://127.0.0.1:8080/api/v1/generate -Headers $auth -ContentType "application/json" -Body '{"message":"memo: the office moves to level 5 next week"}'
+```
+
+- Tokens last 8 hours and stop working at once on log out (`DELETE /api/v1/auth/token`), a password change or deactivation. Only a fingerprint of each token is stored.
+- Users see only their own finalized documents; admins see everyone's. Records are read-only and chats are never exposed.
+- `POST /generate` runs the full Plan → Draft → Check → Fix → Review loop but saves nothing; finalizing happens in the web interface. One document is generated at a time; a second request gets HTTP 429.
 
 ### Running as a shared server
 

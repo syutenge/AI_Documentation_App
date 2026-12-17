@@ -29,4 +29,12 @@ class ExportError(GrimoireError):
 
 
 class AuthError(GrimoireError):
-    """Login failed or the user lacks permission for an action."""
+    """Login failed, input was refused, or the user lacks permission for an action."""
+
+
+class PermissionDeniedError(AuthError):
+    """The user is logged in but not allowed to do this (for example, not an admin)."""
+
+
+class NotFoundError(AuthError):
+    """The record does not exist, or belongs to someone else (the two are not told apart, on purpose)."""

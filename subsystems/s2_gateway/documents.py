@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.config import settings
-from core.errors import AuthError, ExportError, GrimoireError
+from core.errors import ExportError, GrimoireError, NotFoundError
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s3_ai.loop import suggest_details
 from subsystems.s3_ai.provider import get_provider
@@ -74,7 +74,7 @@ class FinalizeResult:
 def _owned_chat_id(user: CurrentUser, chat_id: int) -> int:
     """Check the chat belongs to the user."""
     if repo.get_chat(chat_id, user.id) is None:
-        raise AuthError("This chat does not exist or is not yours.")
+        raise NotFoundError("This chat does not exist or is not yours.")
     return chat_id
 
 

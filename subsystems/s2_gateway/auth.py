@@ -1,14 +1,17 @@
 """Authentication and authorisation: password hashing, login with lockout, roles and session timeout."""
 
+import hashlib
 import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 import bcrypt
 
 from core.config import PLACEHOLDER_PREFIX, settings
-from core.errors import AuthError
+from core.errors import AuthError, NotFoundError, PermissionDeniedError
 from subsystems.s5_records import repositories as repo
 from subsystems.s5_records.models import ROLE_ADMIN, ROLE_USER, User
 
@@ -243,7 +246,7 @@ def require_admin(actor: CurrentUser) -> None:
     """Raise AuthError unless the user is an active admin."""
     fresh = get_active_user(actor.id)
     if fresh is None or not fresh.is_admin:
-        raise AuthError("Only administrators can do this.")
+        raise PermissionDeniedError("Only administrators can do this.")
 
 
 def create_account(actor: CurrentUser, username: str, password: str, role: str = ROLE_USER) -> CurrentUser:
@@ -270,7 +273,7 @@ def set_account_active(actor: CurrentUser, user_id: int, active: bool) -> None:
     require_admin(actor)
     target = repo.get_user(user_id)
     if target is None:
-        raise AuthError("That user does not exist.")
+        raise NotFoundError("That user does not exist.")
     if not active:
         if target.id == actor.id:
             raise AuthError("You cannot deactivate your own account.")
@@ -285,7 +288,7 @@ def reset_password(actor: CurrentUser, user_id: int, new_password: str) -> None:
     require_admin(actor)
     target = repo.get_user(user_id)
     if target is None:
-        raise AuthError("That user does not exist.")
+        raise NotFoundError("That user does not exist.")
     problem = password_problem(new_password, target.username)
     if problem:
         raise AuthError(problem)
@@ -326,3 +329,60 @@ def list_accounts(actor: CurrentUser) -> list[UserSummary]:
         )
         for u in repo.list_users()
     ]
+
+
+# ---------------------------------------------------------------------------
+# REST API tokens
+# ---------------------------------------------------------------------------
+API_TOKEN_HOURS = 8  # A working day; after that the program logs in again.
+API_TOKEN_PREFIX = "grm_"  # Makes a leaked token easy to recognise (for example by secret scanners).
+
+
+@dataclass(frozen=True)
+class IssuedToken:
+    """A new API token. The token itself is shown once and never stored."""
+
+    token: str
+    expires_at: datetime
+
+
+def _token_hash(token: str) -> str:
+    """Fingerprint stored instead of the token, so a copy of the database cannot be used to log in."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def issue_api_token(username: str, password: str, ip: str = LOCAL_IP) -> IssuedToken:
+    """Log in for the API (same checks and lockout as the login page) and return a new token."""
+    user = authenticate(username, password, ip)
+    if user.must_change_password:
+        raise PermissionDeniedError("Please log in to the website once and choose your own password first.")
+    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    expires = datetime.now(timezone.utc) + timedelta(hours=API_TOKEN_HOURS)
+    record = repo.create_api_token(user.id, _token_hash(token), user.session_version, expires)
+    repo.log_action(user.id, "api_token_issued", "api_token", record.id)
+    return IssuedToken(token, expires)
+
+
+def user_for_api_token(token: str) -> CurrentUser | None:
+    """Return the user a token belongs to, or None if it is unknown, expired, revoked or out of date."""
+    if not token or not token.startswith(API_TOKEN_PREFIX) or len(token) > 200:
+        return None
+    record = repo.get_api_token(_token_hash(token))
+    if record is None or record.revoked_at is not None:
+        return None
+    expires = record.expires_at if record.expires_at.tzinfo else record.expires_at.replace(tzinfo=timezone.utc)
+    if expires <= datetime.now(timezone.utc):
+        return None
+    user = get_active_user(record.user_id)
+    if user is None or user.session_version != record.session_version or user.must_change_password:
+        return None  # Password changed, account deactivated or reset since the token was issued.
+    repo.mark_api_token_used(record.id)
+    return user
+
+
+def revoke_api_token(token: str) -> None:
+    """End a token before it expires (API log out)."""
+    record = repo.get_api_token(_token_hash(token or ""))
+    if record is not None and record.revoked_at is None:
+        repo.revoke_api_token(record.id)
+        repo.log_action(record.user_id, "api_token_revoked", "api_token", record.id)

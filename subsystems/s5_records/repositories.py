@@ -8,6 +8,7 @@ from sqlmodel import col, func, or_, select
 from subsystems.s5_records.database import get_session
 from subsystems.s5_records.models import (
     ROLE_ADMIN,
+    ApiToken,
     AuditLog,
     Chat,
     Document,
@@ -348,6 +349,41 @@ def get_export_file(file_id: int) -> ExportFile | None:
     """Return one exported file record by id."""
     with get_session() as session:
         return session.get(ExportFile, file_id)
+
+
+# ---------------------------------------------------------------------------
+# API tokens
+# ---------------------------------------------------------------------------
+def create_api_token(user_id: int, token_hash: str, session_version: int, expires_at: datetime) -> ApiToken:
+    """Store the fingerprint of a newly issued API token."""
+    with get_session() as session:
+        token = ApiToken(user_id=user_id, token_hash=token_hash, session_version=session_version, expires_at=expires_at)
+        session.add(token)
+        session.flush()
+        session.refresh(token)
+        return token
+
+
+def get_api_token(token_hash: str) -> ApiToken | None:
+    """Find an API token by its fingerprint."""
+    with get_session() as session:
+        return session.exec(select(ApiToken).where(ApiToken.token_hash == token_hash)).first()
+
+
+def mark_api_token_used(token_id: int) -> None:
+    """Record when an API token was last used."""
+    with get_session() as session:
+        token = session.get(ApiToken, token_id)
+        if token:
+            token.last_used_at = now()
+
+
+def revoke_api_token(token_id: int) -> None:
+    """End an API token before it expires."""
+    with get_session() as session:
+        token = session.get(ApiToken, token_id)
+        if token and token.revoked_at is None:
+            token.revoked_at = now()
 
 
 # ---------------------------------------------------------------------------

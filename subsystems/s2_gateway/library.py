@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.errors import AuthError, ExportError
+from core.errors import AuthError, ExportError, NotFoundError
 from subsystems.s4_documents.catalog import get_template
 from subsystems.s4_documents.convert import markdown_to_html
 from subsystems.s4_documents.export import download_name, sha256_of
@@ -117,11 +117,31 @@ def versions_of(document_id: int) -> list[VersionInfo]:
     ]
 
 
+@dataclass(frozen=True)
+class VersionText:
+    """The full text of one finalized version (Markdown)."""
+
+    id: int
+    document_id: int
+    version_no: int
+    created: str
+    content_md: str
+
+
+def version_text(version_id: int) -> VersionText:
+    """Return one finalized version's Markdown text."""
+    version = repo.get_version(version_id)
+    if version is None:
+        raise NotFoundError("That version does not exist.")
+    return VersionText(version.id, version.document_id, version.version_no,
+                       local(version.created_at).isoformat(timespec="seconds"), version.content_md)
+
+
 def preview_html(version_id: int) -> str:
     """Return a finalized version as safe HTML for reading in the browser."""
     version = repo.get_version(version_id)
     if version is None:
-        raise AuthError("That version does not exist.")
+        raise NotFoundError("That version does not exist.")
     return markdown_to_html(version.content_md)
 
 
@@ -130,7 +150,7 @@ def document_of_file(file_id: int) -> int:
     record = repo.get_export_file(file_id)
     version = repo.get_version(record.version_id) if record else None
     if version is None:
-        raise ExportError("That file does not exist.")
+        raise NotFoundError("That file does not exist.")
     return version.document_id
 
 
@@ -138,7 +158,7 @@ def checked_file(actor_id: int, file_id: int, exports_root: Path) -> tuple[Path,
     """Return the path and download name of an exported file, after checking it has not been altered."""
     record = repo.get_export_file(file_id)
     if record is None:
-        raise ExportError("That file does not exist.")
+        raise NotFoundError("That file does not exist.")
     root = exports_root.resolve()
     path = (root / record.file_path).resolve()
     if not path.is_relative_to(root):  # Never serve anything outside the exports folder.

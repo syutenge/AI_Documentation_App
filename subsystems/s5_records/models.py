@@ -105,6 +105,22 @@ class ExportFile(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class ApiToken(SQLModel, table=True):
+    """A login for the REST API. Only a SHA-256 fingerprint of the token is stored, never the token itself."""
+
+    __tablename__ = "api_tokens"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="users.id", index=True)
+    token_hash: str = Field(unique=True, index=True)
+    # The account's session version when issued: a password change or deactivation ends the token too.
+    session_version: int = 0
+    created_at: datetime = Field(default_factory=now)
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    last_used_at: datetime | None = None
+
+
 class AuditLog(SQLModel, table=True):
     """A record of an important action (login, user created, chat deleted, document finalized)."""
 
