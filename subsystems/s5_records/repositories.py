@@ -6,11 +6,14 @@ from datetime import datetime
 from sqlmodel import col, func, or_, select
 
 from subsystems.s5_records.database import get_session
+from subsystems.s5_records.models import EXAMPLE_EXCLUDED, EXAMPLE_SHARED
 from subsystems.s5_records.models import (
     ROLE_ADMIN,
     ApiToken,
+    AppSetting,
     AuditLog,
     Chat,
+    ExampleDocument,
     Document,
     DocumentVersion,
     ExportFile,
@@ -349,6 +352,82 @@ def get_export_file(file_id: int) -> ExportFile | None:
     """Return one exported file record by id."""
     with get_session() as session:
         return session.get(ExportFile, file_id)
+
+
+# ---------------------------------------------------------------------------
+# Writing examples (RAG)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ExampleRow:
+    """The latest version of a finalized document that may serve as a writing example."""
+
+    document_id: int
+    title: str
+    template_id: str
+    language: str
+    version_no: int
+    content_md: str
+
+
+def example_statuses() -> dict[int, str]:
+    """Return document id -> 'shared' or 'excluded' for every document an admin has marked."""
+    with get_session() as session:
+        return {row.document_id: row.status for row in session.exec(select(ExampleDocument))}
+
+
+def set_example_status(document_id: int, status: str | None, user_id: int | None) -> None:
+    """Mark a document as shared or excluded, or (status None) return it to the default."""
+    with get_session() as session:
+        row = session.get(ExampleDocument, document_id)
+        if status is None:
+            if row is not None:
+                session.delete(row)
+        elif row is None:
+            session.add(ExampleDocument(document_id=document_id, status=status, updated_by=user_id))
+        else:
+            row.status, row.updated_at, row.updated_by = status, now(), user_id
+
+
+def example_candidates(user_id: int, limit: int = 300) -> list[ExampleRow]:
+    """Latest versions of the user's own documents and shared ones, newest first, never excluded ones."""
+    latest = (
+        select(DocumentVersion.document_id, func.max(DocumentVersion.version_no).label("latest_no"))
+        .group_by(DocumentVersion.document_id).subquery()
+    )
+    query = (
+        select(Document, DocumentVersion, ExampleDocument.status)
+        .join(latest, latest.c.document_id == Document.id)
+        .join(DocumentVersion, (DocumentVersion.document_id == Document.id)
+              & (DocumentVersion.version_no == latest.c.latest_no))
+        .join(ExampleDocument, ExampleDocument.document_id == Document.id, isouter=True)
+        .where(or_(ExampleDocument.status.is_(None), ExampleDocument.status != EXAMPLE_EXCLUDED))
+        .where(or_(Document.user_id == user_id, ExampleDocument.status == EXAMPLE_SHARED))
+        .order_by(Document.id.desc())
+        .limit(limit)
+    )
+    with get_session() as session:
+        return [ExampleRow(d.id, d.title, d.template_id, d.language, v.version_no, v.content_md)
+                for d, v, _ in session.exec(query)]
+
+
+# ---------------------------------------------------------------------------
+# App settings
+# ---------------------------------------------------------------------------
+def get_settings() -> dict[str, str]:
+    """Return every setting an admin has saved, as key -> value."""
+    with get_session() as session:
+        return {row.key: row.value for row in session.exec(select(AppSetting))}
+
+
+def save_settings(values: dict[str, str], user_id: int | None) -> None:
+    """Create or update several settings in one transaction."""
+    with get_session() as session:
+        for key, value in values.items():
+            row = session.get(AppSetting, key)
+            if row is None:
+                session.add(AppSetting(key=key, value=value, updated_by=user_id))
+            else:
+                row.value, row.updated_at, row.updated_by = value, now(), user_id
 
 
 # ---------------------------------------------------------------------------

@@ -28,15 +28,22 @@ from subsystems.s3_ai.prompts import (
     REVISION_REQUEST_PROMPT,
     TEMPLATE_BLOCK_PROMPT,
     DATES_NOTE_PROMPT,
+    LANGUAGE_NOTE_PROMPT,
+    TRANSLATED_HEADINGS_PROMPT,
+    EXAMPLES_PROMPT,
+    EXAMPLE_BLOCK_PROMPT,
 )
-from subsystems.s3_ai.dates import find_dates, written_out
+from subsystems.s3_ai.retrieval import Example, select_examples
+from subsystems.s3_ai.dates import NEXT_WEEK_WORDS, TODAY_WORDS, TOMORROW_WORDS, WEEKDAY_WORDS, find_dates, written_out
 from subsystems.s3_ai.provider import LLMProvider, Message
 from subsystems.s3_ai.validators import (
     DocumentRules,
     check_document,
     clean_output,
     find_placeholders,
+    chat_language,
     grounding_problems,
+    ungrounded_dates,
 )
 
 # Loop limits: stop fixing after this many attempts and hand remaining problems to the user.
@@ -46,6 +53,9 @@ JSON_ATTEMPTS = 2
 # Requests at least this long are always drafted, even if the planner wants to ask questions first.
 MIN_WORDS_TO_DRAFT = 12
 DRAFTED_REPLY = "I've drafted the {name}. Anything missing is marked [TO BE CONFIRMED]."
+RECENT_REQUESTS_FOR_TYPE = 3  # Earlier user messages checked for the name of a newly requested document type.
+EXAMPLES_NOTE = " I followed the layout of: {titles}."
+NEW_DOCUMENT_NOTE = " This is a new {name} on a fresh page; press Undo to see the previous document again."
 DRAFTED_WITH_QUESTIONS_REPLY = "I've drafted the {name}. Anything missing is marked [TO BE CONFIRMED]; these details would help complete it:"
 # A streamed step that loops (Ollama aborts it) is retried once, a little warmer.
 STREAM_ATTEMPTS = 2
@@ -109,6 +119,9 @@ class DocumentSpec:
     required_headings: list[str] = field(default_factory=list)
     required_patterns: list[str] = field(default_factory=list)
     ready_when: str = ""  # The minimum facts needed before drafting (anything else becomes a placeholder).
+    # The usual title of this document type in each language, e.g. {"Chinese (Simplified)": "请假申请"}.
+    # Given to the model so it does not pick a near-miss term (it once wrote 离职, "resignation", for leave).
+    local_names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -127,13 +140,15 @@ class GenerationRequest:
     # memory), and the last document the AI wrote, so the user's own edits to the page can be told apart.
     user_texts: list[str] = field(default_factory=list)
     ai_document: str = ""
+    # RAG: finalized documents this user may learn layout and wording from (their own, plus shared ones).
+    example_pool: list[Example] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
 # Events streamed back to the caller
 # ---------------------------------------------------------------------------
 StepName = Literal["plan", "draft", "check", "fix", "review"]
-StepState = Literal["running", "done", "warning"]
+StepState = Literal["waiting", "running", "done", "warning"]
 
 
 @dataclass(frozen=True)
@@ -177,6 +192,7 @@ class ResultEvent:
     review_issues: list[ReviewIssue] = field(default_factory=list)
     review_summary: str = ""
     warnings: list[str] = field(default_factory=list)  # Steps that could not finish (the draft is still kept).
+    references: list[str] = field(default_factory=list)  # Finalized documents used as examples (RAG).
 
 
 LoopEvent = StepEvent | TokenEvent | ResultEvent
@@ -320,18 +336,48 @@ def format_calendar(today: date | None = None, days: int = CALENDAR_DAYS) -> str
     return CALENDAR_PROMPT.format(days="\n".join(lines))
 
 
-def filter_review_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:
-    """Drop review findings about known [TO BE CONFIRMED] gaps, or ones whose suggestion says nothing is wrong."""
+# Words that show a review finding is about working out a date ("next week should be 31 December").
+DATE_WORDS = [*TODAY_WORDS, *TOMORROW_WORDS, *NEXT_WEEK_WORDS, *(names[0] for names in WEEKDAY_WORDS), "weekday", "calendar"]
+
+
+def is_date_finding(issue: ReviewIssue) -> bool:
+    """True if a review finding is about which date something falls on."""
+    text = f"{issue.problem} {issue.suggestion}"
+    return bool(find_dates(text, include_short_numeric=False)) or any(word in text.lower() for word in DATE_WORDS)
+
+
+def filter_review_issues(issues: list[ReviewIssue], dates_verified: bool = False) -> list[ReviewIssue]:
+    """Drop review findings the user should not see.
+
+    Removed: findings about known [TO BE CONFIRMED] gaps, ones whose suggestion says nothing is wrong, and,
+    when code has already checked every date against the calendar and the user's words (dates_verified),
+    findings about dates: the reviewer is a small model and gets date arithmetic wrong more often than code.
+    """
     return [
         issue for issue in issues
         if not any(marker in f"{issue.problem} {issue.suggestion}".lower() for marker in KNOWN_GAP_MARKERS)
         and not NON_ISSUE_PATTERN.match(issue.suggestion)
+        and not (dates_verified and is_date_finding(issue))
     ]
+
+
+def local_name(spec: DocumentSpec, language: str) -> str:
+    """The document type's name for the prompt, with its usual title in the chosen language when known."""
+    local = spec.local_names.get(language)
+    return f"{spec.name}\" (in {language}: \"{local}" if local else spec.name
+
+
+def names_document_type(message: str, spec: DocumentSpec) -> bool:
+    """True if the request names this document type, e.g. 'leave request' or 'meeting minutes'."""
+    lower = message.lower()
+    return spec.name.lower() in lower or spec.id.replace("_", " ") in lower
 
 
 def build_house_style(spec: DocumentSpec, organisation: str, language: str) -> str:
     """Combine the house-style prompt with the chosen document type's instructions."""
-    if spec.required_headings:
+    if spec.required_headings and language != "English":
+        headings_rule = TRANSLATED_HEADINGS_PROMPT.format(language=language, headings=", ".join(spec.required_headings))
+    elif spec.required_headings:
         headings = ", ".join(f"'## {h}'" for h in spec.required_headings)
         headings_rule = f"Use exactly these section headings, in this order: {headings}."
     else:
@@ -351,7 +397,8 @@ def build_planner_messages(request: GenerationRequest) -> list[Message]:
     )
     current = request.specs[request.current_template_id].name if request.current_template_id in request.specs else "none (blank page)"
     system = PLANNER_PROMPT.format(
-        organisation=request.organisation, template_menu=menu, current_document_type=current
+        organisation=request.organisation, template_menu=menu, current_document_type=current,
+        chat_language=chat_language(request.user_message),
     )
     return [{"role": "system", "content": system}, *request.history, {"role": "user", "content": request.user_message}]
 
@@ -373,21 +420,29 @@ def dates_note(request_text: str, today: date | None = None) -> str:
     """Spell out the dates in a request (12月24日, 24/12, Dec 24) as house-style dates, so the model need not convert them."""
     today = today or date.today()
     spelled = []
+    by_text: dict[str, list[str]] = {}  # A range ('24 to 26 Dec') gives two dates with the same text.
     for mention in find_dates(request_text):
-        full = written_out(mention, today)
-        if mention.text.lower() != full.lower() and f"'{mention.text}' means {full}" not in spelled:
-            spelled.append(f"'{mention.text}' means {full}")
+        by_text.setdefault(mention.text, []).append(written_out(mention, today))
+    for text, dates in by_text.items():
+        full = " to ".join(dates)
+        if text.lower() != full.lower():
+            spelled.append(f"'{text}' means {full}")
     return DATES_NOTE_PROMPT.format(dates="; ".join(spelled)) if spelled else ""
 
 
-def build_draft_messages(request: GenerationRequest, spec: DocumentSpec) -> list[Message]:
-    """Build the messages for writing (or revising) the document."""
+def build_draft_messages(request: GenerationRequest, spec: DocumentSpec, examples: list[Example] | None = None) -> list[Message]:
+    """Build the messages for writing (or revising) the document, with any approved examples (RAG)."""
     system = build_house_style(spec, request.organisation, request.language)
+    if examples:
+        blocks = "".join(EXAMPLE_BLOCK_PROMPT.format(title=e.title, version_no=e.version_no, content=e.content) for e in examples)
+        system += EXAMPLES_PROMPT.format(organisation=request.organisation, examples=blocks)
     if request.current_document.strip():
         user = REVISION_REQUEST_PROMPT.format(document=request.current_document, request=request.user_message)
     else:
         user = NEW_REQUEST_PROMPT.format(request=request.user_message)
     user += dates_note(request.user_message)
+    translate = ", translating the current document where it is in another language" if request.current_document.strip() else ""
+    user += LANGUAGE_NOTE_PROMPT.format(language=request.language, translate=translate, name=local_name(spec, request.language))
     return [{"role": "system", "content": system}, *request.history, {"role": "user", "content": user}]
 
 
@@ -397,15 +452,16 @@ def build_fix_messages(request: GenerationRequest, spec: DocumentSpec, document:
     listed = "\n".join(f"- {p}" for p in problems)
     return [
         {"role": "system", "content": system},
-        {"role": "user", "content": FIX_PROMPT.format(problems=listed, document=document)},
+        {"role": "user", "content": FIX_PROMPT.format(problems=listed, document=document)
+         + LANGUAGE_NOTE_PROMPT.format(language=request.language, translate="", name=local_name(spec, request.language))},
     ]
 
 
 def build_review_messages(request: GenerationRequest, document: str, user_edited: bool = False) -> list[Message]:
     """Build the messages for the independent review step."""
-    system = REVIEW_PROMPT.format(
-        organisation=request.organisation, today=today_with_weekday(), calendar=format_calendar()
-    )
+    typed = request.user_message or next((t for t in reversed(request.user_texts) if t.strip()), "")
+    system = REVIEW_PROMPT.format(organisation=request.organisation, today=today_with_weekday(),
+                                  chat_language=chat_language(typed))
     gaps = find_placeholders(document)
     known_gaps = "\n".join(f"- {g}" for g in gaps) if gaps else "- none"
     edited_note = (
@@ -417,7 +473,8 @@ def build_review_messages(request: GenerationRequest, document: str, user_edited
         edited_note
         + f"The user's request was:\n{request.user_message}\n\n"
         f"Known gaps (do not report):\n{known_gaps}\n\n"
-        f"Document to review:\n---\n{document}\n---"
+        f"Document to review:\n---\n{document}\n---\n\n"
+        f"Write problem, suggestion and summary in {chat_language(typed)}."  # Repeated last: small models drift to the document's language.
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": context}]
 
@@ -492,10 +549,20 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
     # Once a document is open, its type only changes when the user explicitly asks for a different kind of
     # document; otherwise "make it more formal" could silently restructure it under another template.
     open_type = request.current_template_id
-    if (request.current_document.strip() and open_type in request.specs and template_id != open_type
-            and not plan.different_document):
-        template_id = open_type
+    switching = False
+    if request.current_document.strip() and open_type in request.specs and template_id != open_type:
+        # The small planner sometimes misses "write a leave request" while minutes are open, so naming the
+        # new document type in the request also counts as asking for a different document.
+        # Also look at the last few things the user typed: "write a leave request" may have been followed by
+        # answers to the planner's questions ("Max, HR department") that no longer name the document type.
+        earlier = [m["content"] for m in request.history if m.get("role") == "user"][-RECENT_REQUESTS_FOR_TYPE:]
+        recent = [request.user_message, *earlier]
+        switching = plan.different_document or any(names_document_type(text, request.specs[template_id]) for text in recent)
+        if not switching:
+            template_id = open_type
     spec = request.specs[template_id]
+    if switching:  # A different kind of document starts on a fresh page instead of being added to the open one.
+        request = replace(request, current_document="", ai_document="", current_template_id=None)
     if not plan.on_topic:
         # Code, not the model, writes the refusal so off-topic requests are handled consistently.
         yield StepEvent("plan", "done", "Not a document request")
@@ -507,7 +574,14 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
             needs_input=True,
         )
         return
-    yield StepEvent("plan", "done", spec.name)
+    # RAG: a new document can follow the layout of similar approved ones. Revisions already have a layout.
+    examples: list[Example] = []
+    if request.example_pool and not request.current_document.strip():
+        examples = select_examples(f"{plan.title}\n{request.user_message}", request.example_pool, template_id, request.language)
+        # Examples must never push the house-style rules or the answer out of the model's memory.
+        while examples and _messages_tokens(build_draft_messages(request, spec, examples)) + DRAFT_MAX_TOKENS > request.context_tokens:
+            examples = examples[:-1]
+    yield StepEvent("plan", "done", spec.name + (f"; following {len(examples)} approved example(s)" if examples else ""))
 
     questions = [q for q in plan.questions if q.strip()][:3]
     # A detailed request always gets a draft: the small planner sometimes asks for facts it already has.
@@ -530,7 +604,7 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
     # 2. Draft: stream the document onto the page.
     yield StepEvent("draft", "running")
     document, cut_short = "", False
-    async for item in _stream_into(provider, build_draft_messages(request, spec), DRAFT_TEMPERATURE, True, deadline):
+    async for item in _stream_into(provider, build_draft_messages(request, spec, examples), DRAFT_TEMPERATURE, True, deadline):
         if isinstance(item, TokenEvent):
             yield item
         else:
@@ -590,13 +664,20 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
         yield StepEvent("review", "running")
         try:
             review = await ask_structured(provider, build_review_messages(request, document), ReviewOutput, REVIEW_TEMPERATURE, deadline)
-            issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
+            dates_verified = not ungrounded_dates(document, sources, date.today())
+            issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues],
+                                          dates_verified)
             summary = review.summary
             yield StepEvent("review", "warning" if issues else "done", f"{len(issues)} issue(s)" if issues else "No issues")
         except GrimoireError as error:
             warnings.append(REVIEW_FAILED.format(error=error.user_message.rstrip(".")))
             yield StepEvent("review", "warning", "Could not run")
 
+    if switching:
+        reply += NEW_DOCUMENT_NOTE.format(name=spec.name)
+    references = [f"{e.title} (v{e.version_no})" for e in examples]
+    if references:
+        reply += EXAMPLES_NOTE.format(titles="; ".join(references))
     yield ResultEvent(
         reply=reply,
         document=document,
@@ -608,6 +689,7 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
         review_issues=issues,
         review_summary=summary,
         warnings=warnings,
+        references=references,
     )
 
 
@@ -626,7 +708,11 @@ async def review_document(provider: LLMProvider, request: GenerationRequest) -> 
     problems = check_document(document, DocumentRules(spec.required_headings, spec.required_patterns, request.language))
     deadline = time.monotonic() + TURN_TIME_LIMIT_SECONDS
     review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE, deadline)
-    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues])
+    # Dates the user typed into the page cannot be checked against their requests, so date findings are kept
+    # unless every date in the page matches what the user asked for.
+    sources = [request.user_message, *request.user_texts]
+    dates_verified = not ungrounded_dates(document, sources, date.today())
+    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues], dates_verified)
     return ReviewReport(problems=problems, placeholders=find_placeholders(document), issues=issues, summary=review.summary)
 
 

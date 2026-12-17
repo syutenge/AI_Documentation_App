@@ -33,6 +33,7 @@ class LibraryRow:
     month: str  # e.g. "December 2026", used for grouping.
     version_count: int
     latest: str
+    example_status: str = ""  # "shared", "excluded" or "" (used only for its author's drafts).
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ def rows(search: str = "", template_id: str = "", company: str = "", author_id: 
         language=language or "", date_from=start, date_to=end + timedelta(days=1) if end else None,
     )
     result = []
+    statuses = repo.example_statuses()
     for item in repo.list_documents(filters):
         doc, created = item.document, local(item.document.created_at)
         result.append(LibraryRow(
@@ -92,6 +94,7 @@ def rows(search: str = "", template_id: str = "", company: str = "", author_id: 
             template_name=get_template(doc.template_id).name, language=doc.language, author=item.author,
             created=f"{created:%d %b %Y %H:%M}", month=f"{created:%B %Y}",
             version_count=item.version_count, latest=f"{local(item.latest_version_at):%d %b %Y %H:%M}",
+            example_status=statuses.get(doc.id, ""),
         ))
     return result
 

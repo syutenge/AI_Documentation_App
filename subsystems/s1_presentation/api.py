@@ -124,6 +124,7 @@ class GenerateResponse(BaseModel):
     review_issues: list[ReviewIssueOut]
     review_summary: str
     warnings: list[str]
+    references: list[str] = Field(description="Finalized documents whose layout was followed (RAG).")
 
 
 class DocumentOut(BaseModel):
@@ -298,7 +299,7 @@ def create_api() -> FastAPI:
         async with busy:
             result: ResultEvent | None = None
             async for event in generate(body.message, None, body.document, body.template_id,
-                                        body.language if body.language in SUPPORTED_LANGUAGES else "English"):
+                                        body.language if body.language in SUPPORTED_LANGUAGES else "English", user=user):
                 if isinstance(event, ErrorEvent):
                     raise ApiProblem(503, event.message)
                 if isinstance(event, ResultEvent):
@@ -312,7 +313,7 @@ def create_api() -> FastAPI:
             unresolved_problems=result.unresolved_problems,
             review_issues=[ReviewIssueOut(severity=i.severity, problem=i.problem, suggestion=i.suggestion)
                            for i in result.review_issues],
-            review_summary=result.review_summary, warnings=result.warnings,
+            review_summary=result.review_summary, warnings=result.warnings, references=result.references,
         )
 
     # ---------------------------------------------------------------- records (read-only)

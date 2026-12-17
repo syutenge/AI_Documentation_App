@@ -15,6 +15,7 @@
 | **8** | **Quality and submission: evaluation set, language checks, README examples, fresh-clone test** | **Next (required)** |
 | 6b | "My documents" page, admin dashboard, Excel export | Done |
 | 6c | REST API (`/api/v1`) with token auth and tests | Done |
+| 6e | Fixes from testing (reviewer dates, language, new document type, date ranges, translated markers), admin branding settings, "waiting" message, RAG over finalized documents, double-click .bat files | Done |
 | 7 | Construction templates (AI, SOI, payment certificate, register) | Optional |
 | 9 | Presentation | Day 9–10 |
 

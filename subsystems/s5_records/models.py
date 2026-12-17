@@ -105,6 +105,36 @@ class ExportFile(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+EXAMPLE_SHARED = "shared"  # Any user's AI may use it as a writing example.
+EXAMPLE_EXCLUDED = "excluded"  # Never used as an example, not even for its author.
+
+
+class ExampleDocument(SQLModel, table=True):
+    """An admin's choice about using a finalized document as a writing example (RAG).
+
+    Kept apart from the document itself, which cannot be changed. Without a row here, a document is
+    used only as an example for its own author.
+    """
+
+    __tablename__ = "example_documents"
+
+    document_id: int = Field(primary_key=True, foreign_key="documents.id")
+    status: str  # EXAMPLE_SHARED or EXAMPLE_EXCLUDED
+    updated_at: datetime = Field(default_factory=now)
+    updated_by: int | None = Field(default=None, foreign_key="users.id")
+
+
+class AppSetting(SQLModel, table=True):
+    """One setting an admin can change in the app (organisation name, logo, header alignment...)."""
+
+    __tablename__ = "app_settings"
+
+    key: str = Field(primary_key=True)
+    value: str
+    updated_at: datetime = Field(default_factory=now)
+    updated_by: int | None = Field(default=None, foreign_key="users.id")
+
+
 class ApiToken(SQLModel, table=True):
     """A login for the REST API. Only a SHA-256 fingerprint of the token is stored, never the token itself."""
 

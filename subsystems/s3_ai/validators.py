@@ -20,6 +20,11 @@ BANNED_PHRASES = [
 CHATTY_OPENERS = ("here is", "here's", "sure", "certainly", "below is", "of course")
 
 PLACEHOLDER_PATTERN = re.compile(r"\[TO BE CONFIRMED:?\s*([^\]]*)\]", re.IGNORECASE)
+# Gap markers a model sometimes translates despite the instructions (Chinese, Malay, Tamil). Code puts
+# them back into the English form, which the finalize check, the UI and the API all look for.
+TRANSLATED_PLACEHOLDER_PATTERN = re.compile(
+    r"[\[【]\s*(?:待确认|待確認|待定|待补充|待確定|待确定|PERLU DISAHKAN|AKAN DISAHKAN|UNTUK DISAHKAN|DISAHKAN KEMUDIAN|"
+    r"உறுதிப்படுத்தப்பட வேண்டும்|உறுதிப்படுத்த வேண்டும்)\s*(?:[:：]\s*([^\]】]*))?[\]】]", re.IGNORECASE)
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 FENCE_PATTERN = re.compile(r"^```[a-zA-Z]*\s*\n(.*?)\n```\s*$", re.DOTALL)
 EMOJI_PATTERN = re.compile("[\U0001F300-\U0001FAFF☀-➿]")
@@ -28,6 +33,16 @@ EXCLAMATION_PATTERN = re.compile(r"(?<!<)!(?!\[|--)")
 
 # Kept low because Chinese text needs far fewer characters than English for the same content.
 MIN_DOCUMENT_LENGTH = 20
+
+# Language check: count letters of each script. A Chinese character carries about as much as four
+# Latin letters, so it is weighted that way. Malay uses the Latin alphabet, so code cannot tell it
+# from English; only Chinese and Tamil (and "not Chinese/Tamil" for English and Malay) are checked.
+CJK_PATTERN = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+TAMIL_PATTERN = re.compile(r"[\u0b80-\u0bff]")
+LATIN_PATTERN = re.compile(r"[A-Za-z]")
+LATIN_PER_CJK = 4
+MIN_LETTERS_FOR_LANGUAGE_CHECK = 40
+MIN_SHARE_IN_LANGUAGE = 0.6
 
 
 @dataclass(frozen=True)
@@ -49,7 +64,15 @@ def clean_output(text: str) -> str:
     fenced = FENCE_PATTERN.match(text)
     if fenced:
         text = fenced.group(1).strip()
-    return text
+    return restore_placeholders(text)
+
+
+def restore_placeholders(text: str) -> str:
+    """Turn translated gap markers ([待确认: 日期]) back into the English [TO BE CONFIRMED: 日期] form."""
+    def english(match: re.Match) -> str:
+        detail = (match.group(1) or "").strip()
+        return f"[TO BE CONFIRMED: {detail}]" if detail else "[TO BE CONFIRMED]"
+    return TRANSLATED_PLACEHOLDER_PATTERN.sub(english, text)
 
 
 def find_placeholders(document: str) -> list[str]:
@@ -60,6 +83,38 @@ def find_placeholders(document: str) -> list[str]:
         if item not in seen:
             seen.append(item)
     return seen
+
+
+# A few very common Malay words: Malay and English share an alphabet, so words are the only clue.
+MALAY_WORDS = frozenset("saya anda kami untuk dan dengan yang ini itu tolong minta cuti mesyuarat surat pada dari "
+                        "kepada sila boleh tidak akan hari minggu bulan".split())
+
+
+def chat_language(text: str) -> str:
+    """Guess the language the user is typing in, so chat replies use it (the document language is chosen separately)."""
+    cjk, tamil, latin = (len(p.findall(text)) for p in (CJK_PATTERN, TAMIL_PATTERN, LATIN_PATTERN))
+    if cjk * LATIN_PER_CJK > latin and cjk >= tamil:
+        return "Chinese (Simplified)"
+    if tamil > latin:
+        return "Tamil"
+    words = re.findall(r"[a-z]+", text.lower())
+    malay = sum(1 for w in words if w in MALAY_WORDS)
+    return "Bahasa Melayu" if words and malay >= 2 and malay / len(words) >= 0.2 else "English"
+
+
+def language_problem(document: str, language: str) -> str | None:
+    """Return a problem if the document is clearly not written in the chosen language, otherwise None."""
+    text = PLACEHOLDER_PATTERN.sub(" ", document)  # The markers stay in English on purpose.
+    cjk, tamil, latin = (len(p.findall(text)) for p in (CJK_PATTERN, TAMIL_PATTERN, LATIN_PATTERN))
+    weighted = {"cjk": cjk * LATIN_PER_CJK, "tamil": tamil, "latin": latin}
+    total = sum(weighted.values())
+    if total < MIN_LETTERS_FOR_LANGUAGE_CHECK:
+        return None
+    wanted = {"Chinese (Simplified)": "cjk", "Tamil": "tamil"}.get(language, "latin")
+    if weighted[wanted] / total >= MIN_SHARE_IN_LANGUAGE:
+        return None
+    return (f"The document must be written in {language}, but most of it is not. Rewrite all of it, including the "
+            f"title and headings, in {language}; keep names and [TO BE CONFIRMED: ...] markers as they are.")
 
 
 def _headings(document: str) -> list[str]:
@@ -87,9 +142,19 @@ def check_document(document: str, rules: DocumentRules) -> list[str]:
         problems.append("Start the document with its title as a '# ' heading.")
 
     headings = _headings(stripped)
-    for required in rules.required_headings:
-        if not any(required.lower() in heading for heading in headings):
-            problems.append(f"Add the missing section heading: '## {required}'.")
+    if rules.language == "English":
+        for required in rules.required_headings:
+            if not any(required.lower() in heading for heading in headings):
+                problems.append(f"Add the missing section heading: '## {required}'.")
+    elif rules.required_headings:  # Translated headings cannot be matched word for word: count the sections.
+        sections = sum(1 for line in stripped.splitlines() if line.startswith("## "))
+        if sections < len(rules.required_headings):
+            problems.append(f"Use all {len(rules.required_headings)} sections of this document type, each with a "
+                            f"'## ' heading in {rules.language}: " + ", ".join(rules.required_headings) + ".")
+
+    wrong_language = language_problem(stripped, rules.language)
+    if wrong_language:
+        problems.append(wrong_language)
 
     lower = stripped.lower()
     for phrase in BANNED_PHRASES:

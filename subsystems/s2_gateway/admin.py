@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from core.config import settings
-from core.errors import ExportError, NotFoundError
+from core.errors import AuthError, ExportError, NotFoundError
 from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser, require_admin
 from subsystems.s2_gateway.library import FileInfo, LibraryRow, VersionInfo, group_by_month  # noqa: F401 (used by the page)
@@ -47,6 +47,11 @@ ACTION_LABELS = {
     "library_exported": "Exported a document list to Excel",
     "activity_exported": "Exported the activity log to Excel",
     "backup_created": "Created a backup",
+    "settings_changed": "Changed settings",
+    "logo_changed": "Changed the logo",
+    "example_status_changed": "Changed whether a document is used as an example",
+    "api_token_issued": "Logged in to the API",
+    "api_token_revoked": "Logged out of the API",
     "admin_created_from_env": "First admin created from .env",
     "logout": "Logged out",
 }
@@ -140,6 +145,24 @@ def file_for_download(admin: CurrentUser, file_id: int):
     """Return the path and download name of an exported file, after checking it has not been altered."""
     require_admin(admin)
     return lib.checked_file(admin.id, file_id, settings.exports_dir)
+
+
+EXAMPLE_CHOICES = {
+    "": "Author's own drafts only (default)",
+    "shared": "Shared example for everyone",
+    "excluded": "Never use as an example",
+}
+
+
+def set_example_status(admin: CurrentUser, document_id: int, status: str) -> None:
+    """Choose whether a finalized document may guide everyone's drafts, only its author's, or nobody's."""
+    require_admin(admin)
+    if status not in EXAMPLE_CHOICES:
+        raise AuthError("Unknown example setting.")
+    if repo.get_document(document_id) is None:
+        raise NotFoundError("That document does not exist.")
+    repo.set_example_status(document_id, status or None, admin.id)
+    repo.log_action(admin.id, "example_status_changed", "document", document_id, status or "default")
 
 
 def _ranked(counts: Counter) -> list[tuple[str, int]]:

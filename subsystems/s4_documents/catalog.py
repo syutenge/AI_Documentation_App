@@ -2,9 +2,12 @@
 
 from dataclasses import dataclass, field
 
-# Fictional organisation used in all templates and examples.
+# Default (fictional) names. An admin can change them in Admin > Settings; the instructions below use the
+# markers ORG_MARKER and CLINIC_MARKER, which with_names() fills in with the names currently set.
 ORGANISATION_NAME = "Grimoire Pte Ltd"
 CLINIC_NAME = "Grimoire Medical Clinic"
+ORG_MARKER = "<<ORGANISATION>>"
+CLINIC_MARKER = "<<CLINIC>>"
 
 # Legal templates must carry this exact sentence; code checks for it (see required_patterns).
 LEGAL_DISCLAIMER = (
@@ -57,8 +60,8 @@ TEMPLATES: list[Template] = [
         category="General office",
         description="A formal business letter to an external party (client, supplier, authority).",
         instructions=(
-            "Write a formal business letter from Grimoire Pte Ltd.\n"
-            "- Do not write Grimoire's own address: the company letterhead provides it.\n"
+            "Write a formal business letter from <<ORGANISATION>>.\n"
+            "- Do not write <<ORGANISATION>>'s own address: the company letterhead provides it.\n"
             "- After the title, give today's date exactly as stated at the top of these instructions.\n"
             "- Then the recipient's name, title, organisation and address. Use [TO BE CONFIRMED: ...] for any part the user did not give.\n"
             "- Mention only dates the user gave (for example a delivery date); never guess one.\n"
@@ -180,7 +183,7 @@ TEMPLATES: list[Template] = [
         category="HR",
         description="A letter offering employment to a candidate, with role, salary and start date.",
         instructions=(
-            "Write a formal job offer letter from Grimoire Pte Ltd to the candidate.\n"
+            "Write a formal job offer letter from <<ORGANISATION>> to the candidate.\n"
             "- Start with today's date and the candidate's name and address ([TO BE CONFIRMED] if not given).\n"
             "- Bold subject line: 'Re: Offer of Employment - <position>'.\n"
             "- 'Dear <name>,' then one paragraph offering the position.\n"
@@ -229,11 +232,11 @@ TEMPLATES: list[Template] = [
         id="nda",
         name="Non-Disclosure Agreement",
         category="Legal",
-        description="A confidentiality agreement (NDA) between Grimoire and another party.",
+        description="A confidentiality agreement (NDA) between the organisation and another party.",
         instructions=(
             "Draft a mutual non-disclosure agreement under the laws of Singapore.\n"
             f"- Directly under the title, add this note in italics: '{LEGAL_DISCLAIMER}'\n"
-            "- 'Parties': Grimoire Pte Ltd and the other party (name, UEN and address; [TO BE CONFIRMED] if not given).\n"
+            "- 'Parties': <<ORGANISATION>> and the other party (name, UEN and address; [TO BE CONFIRMED] if not given).\n"
             "- 'Purpose': why confidential information will be shared.\n"
             "- 'Definition of Confidential Information', 'Obligations', 'Exclusions', 'Term' (only the duration the user gave), "
             "'Return of Information' and 'Governing Law' (Singapore): numbered clauses (1.1, 1.2 ...).\n"
@@ -248,7 +251,7 @@ TEMPLATES: list[Template] = [
         id="service_agreement",
         name="Service Agreement",
         category="Legal",
-        description="A contract for services provided by or to Grimoire (scope, fees, payment terms).",
+        description="A contract for services provided by or to the organisation (scope, fees, payment terms).",
         instructions=(
             "Draft a service agreement under the laws of Singapore.\n"
             f"- Directly under the title, add this note in italics: '{LEGAL_DISCLAIMER}'\n"
@@ -270,7 +273,7 @@ TEMPLATES: list[Template] = [
         category="Clinic",
         description="A medical certificate prepared by clinic staff for a doctor to check and sign.",
         instructions=(
-            f"Prepare a medical certificate on behalf of {CLINIC_NAME} for the doctor to check and sign. "
+            "Prepare a medical certificate on behalf of <<CLINIC>> for the doctor to check and sign. "
             "You are helping clinic staff with the paperwork; you are not making any medical judgement.\n"
             "- 'Patient Details': a table with Name, NRIC/FIN (masked, for example S****567D) and Date of Consultation.\n"
             "- 'Certification': 'This is to certify that the above-named patient is unfit for duty from <start> to <end> "
@@ -296,3 +299,28 @@ TEMPLATES_BY_ID: dict[str, Template] = {t.id: t for t in TEMPLATES}
 def get_template(template_id: str) -> Template:
     """Return the template with this id, or the general template if the id is unknown."""
     return TEMPLATES_BY_ID.get(template_id, TEMPLATES_BY_ID["general"])
+
+
+def with_names(text: str, organisation: str, clinic: str) -> str:
+    """Fill the organisation and clinic names into a template's instructions."""
+    return text.replace(ORG_MARKER, organisation).replace(CLINIC_MARKER, clinic)
+
+
+# Usual titles of each document type in Chinese and Malay. Small models otherwise pick near-misses
+# (in testing: 离职申请, "resignation application", for a leave request; 过境假, "transit leave").
+LOCAL_NAMES: dict[str, dict[str, str]] = {
+    "leave_request": {"Chinese (Simplified)": "请假申请", "Bahasa Melayu": "Permohonan Cuti"},
+    "formal_letter": {"Chinese (Simplified)": "正式信函", "Bahasa Melayu": "Surat Rasmi"},
+    "meeting_minutes": {"Chinese (Simplified)": "会议记录", "Bahasa Melayu": "Minit Mesyuarat"},
+    "memo": {"Chinese (Simplified)": "内部备忘录", "Bahasa Melayu": "Memo Dalaman"},
+    "business_report": {"Chinese (Simplified)": "业务报告", "Bahasa Melayu": "Laporan Perniagaan"},
+    "project_proposal": {"Chinese (Simplified)": "项目建议书", "Bahasa Melayu": "Kertas Cadangan Projek"},
+    "incident_report": {"Chinese (Simplified)": "事故报告", "Bahasa Melayu": "Laporan Insiden"},
+    "sop": {"Chinese (Simplified)": "标准作业程序", "Bahasa Melayu": "Prosedur Operasi Standard"},
+    "job_offer": {"Chinese (Simplified)": "录用通知书", "Bahasa Melayu": "Surat Tawaran Kerja"},
+    "reference_letter": {"Chinese (Simplified)": "推荐信", "Bahasa Melayu": "Surat Rujukan"},
+    "resignation_letter": {"Chinese (Simplified)": "辞职信", "Bahasa Melayu": "Surat Peletakan Jawatan"},
+    "nda": {"Chinese (Simplified)": "保密协议", "Bahasa Melayu": "Perjanjian Kerahsiaan"},
+    "service_agreement": {"Chinese (Simplified)": "服务协议", "Bahasa Melayu": "Perjanjian Perkhidmatan"},
+    "medical_certificate": {"Chinese (Simplified)": "病假证明", "Bahasa Melayu": "Sijil Cuti Sakit"},
+}

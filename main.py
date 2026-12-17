@@ -1,5 +1,6 @@
 """Grimoire entry point: creates data folders, registers the pages and starts the web app."""
 
+import os
 import secrets
 
 from nicegui import app, ui
@@ -59,7 +60,7 @@ if __name__ in {"__main__", "__mp_main__"}:
             port=settings.app_port,
             storage_secret=storage_secret(),
             reload=False,
-            show=False,
+            show=os.environ.get("GRIMOIRE_OPEN_BROWSER") == "1",  # Set by start.bat.
             **proxy_options(),
         )
     except KeyboardInterrupt:

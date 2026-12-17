@@ -85,6 +85,11 @@ def current_database_path() -> Path:
     return Path(_engine.url.database)
 
 
+def is_initialised() -> bool:
+    """True once init_db() has opened the database (command-line tools may run without one)."""
+    return _engine is not None
+
+
 def close_db() -> None:
     """Release the database connection pool (used by tests and on shutdown)."""
     global _engine

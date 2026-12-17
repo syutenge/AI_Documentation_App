@@ -15,7 +15,8 @@ from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s3_ai.loop import suggest_details
 from subsystems.s3_ai.provider import get_provider
 from subsystems.s3_ai.validators import find_placeholders
-from subsystems.s4_documents.catalog import ORGANISATION_NAME, get_template
+from subsystems.s2_gateway import app_settings
+from subsystems.s4_documents.catalog import get_template
 from subsystems.s4_documents.export import (
     DocumentProperties,
     download_name,
@@ -98,7 +99,9 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
     template = get_template(template_id)
     placeholders = find_placeholders(document_md)
 
-    previous = repo.documents_for_chat(chat_id)
+    # A chat can hold more than one kind of document (minutes, then a leave request): only a finalized
+    # document of the same type gets a new version; a different type becomes a new document.
+    previous = [d for d in repo.documents_for_chat(chat_id) if d.template_id == template.id]
     chat = repo.get_chat(chat_id, user.id)
     if not previous and chat.continues_document_id:  # Opened from "My documents" to make a new version.
         continued = repo.get_document(chat.continues_document_id)
@@ -115,7 +118,7 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
 
     note = ""
     try:
-        details = await suggest_details(get_provider(), document_md, ORGANISATION_NAME)
+        details = await suggest_details(get_provider(), document_md, app_settings.current().organisation_name)
         title, company, topic = details.title or _title_from_document(document_md), details.company, details.topic
     except GrimoireError as error:  # The AI is optional here: fall back to the heading and let the user type.
         logger.warning("Detail suggestion failed: %s | %s", error.user_message, error.detail)
@@ -175,14 +178,15 @@ def finalize(
     base = _reserve_base(folder, export_basename(draft.template_id, title, version_no, when))
     docx_path, pdf_path = folder / f"{base}.docx", folder / f"{base}.pdf"
 
+    branding = app_settings.current()  # Saved into the file now; later changes do not alter this record.
     properties = DocumentProperties(
-        title=title, author=user.username, organisation=ORGANISATION_NAME, topic=topic,
+        title=title, author=user.username, organisation=branding.organisation_name, topic=topic,
         template_name=draft.template_name, version_no=version_no, language=draft.language, created=when,
     )
     written: list[Path] = []
     warnings: list[str] = []
     try:
-        render_docx(content, docx_path, properties)
+        render_docx(content, docx_path, properties, branding.header)
         written.append(docx_path)
         if want_pdf:
             try:

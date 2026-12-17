@@ -32,6 +32,7 @@ TIMEOUT_WARNING_SECONDS = 120
 
 STEP_LABELS = {"plan": "Planning", "draft": "Drafting", "check": "Checking", "fix": "Fixing", "review": "Reviewing"}
 STEP_STYLE = {
+    "waiting": ("hourglass_top", "purple"),
     "running": ("autorenew", "blue"),
     "done": ("check_circle", "green"),
     "warning": ("warning", "orange"),
@@ -531,7 +532,7 @@ class Workspace:
             ai_document = chats.latest_ai_draft(self.user, self.chat_id) or ""
             approved = chats.approved_document(self.user, self.chat_id) or ""
             async for event in generate(text, history, current_md, self.template_id, self.language, ai_document,
-                                        approved):
+                                        approved, user=self.user):
                 if isinstance(event, StepEvent):
                     self._style_chip(self.steps[event.step], event.state, event.detail)
                 elif isinstance(event, TokenEvent):
@@ -716,6 +717,8 @@ class Workspace:
     def _style_chip(self, chip: ui.chip, state: str, detail: str = "") -> None:
         """Show a step as idle, running, done or warning."""
         icon, colour = STEP_STYLE.get(state, STEP_STYLE["idle"])
+        label = next((STEP_LABELS[key] for key, item in self.steps.items() if item is chip), "")
+        chip.set_text(f"{detail}..." if state == "waiting" else label)  # Say plainly why nothing is happening yet.
         chip.props["icon"] = icon
         chip.props["color"] = colour if state != "idle" else "grey-3"
         chip.props["text-color"] = "white" if state != "idle" else "grey-8"

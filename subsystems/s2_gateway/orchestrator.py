@@ -1,5 +1,6 @@
 """Coordinates the other subsystems. The interface calls only the functions in this module."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
@@ -20,11 +21,21 @@ from subsystems.s3_ai.loop import (  # Event types are re-exported here so the i
     run_generation,
 )
 from subsystems.s3_ai.provider import Message, get_provider
-from subsystems.s4_documents.catalog import ORGANISATION_NAME, TEMPLATES
+from subsystems.s3_ai.retrieval import Example
+from subsystems.s2_gateway.auth import CurrentUser
+from subsystems.s5_records import repositories as repo
+from subsystems.s2_gateway import app_settings
+from subsystems.s4_documents.catalog import LOCAL_NAMES, TEMPLATES, with_names
 from subsystems.s5_records.database import init_db
 from subsystems.s5_records.privacy import mask_nric
 
 logger = logging.getLogger("grimoire.gateway")
+
+# The laptop GPU writes one document at a time (Ollama queues the rest). Grimoire keeps its own queue so a
+# second person can be told they are waiting, instead of watching "Planning" spin with no explanation.
+AI_WRITERS_AT_ONCE = 1
+_ai_slots = asyncio.Semaphore(AI_WRITERS_AT_ONCE)
+WAITING_NOTE = "Waiting for another document to finish"
 
 # How many earlier chat messages are sent to the AI with each request (Phase 3 adds compaction).
 HISTORY_LIMIT = 8
@@ -75,10 +86,14 @@ def system_status() -> SystemStatus:
     )
 
 
-def document_specs() -> dict[str, DocumentSpec]:
-    """Convert the template catalog (S4) into the form the AI subsystem (S3) understands."""
+def document_specs(organisation: str | None = None, clinic: str | None = None) -> dict[str, DocumentSpec]:
+    """Convert the template catalog (S4) into the form the AI subsystem (S3) understands, with the current names."""
+    if organisation is None or clinic is None:
+        current = app_settings.current()
+        organisation, clinic = organisation or current.organisation_name, clinic or current.clinic_name
     return {
-        t.id: DocumentSpec(t.id, t.name, t.description, t.instructions, t.required_headings, t.required_patterns, t.ready_when)
+        t.id: DocumentSpec(t.id, t.name, t.description, with_names(t.instructions, organisation, clinic),
+                           t.required_headings, t.required_patterns, t.ready_when, LOCAL_NAMES.get(t.id, {}))
         for t in TEMPLATES
     }
 
@@ -97,6 +112,7 @@ async def generate(
     language: str = "English",
     ai_document: str = "",
     approved_document: str = "",
+    user: CurrentUser | None = None,
 ) -> AsyncIterator[GatewayEvent]:
     """Run one chat turn through the AI loop, masking NRICs and turning failures into ErrorEvents."""
     if not user_message.strip():
@@ -109,7 +125,7 @@ async def generate(
     request = GenerationRequest(
         user_message=mask_nric(user_message.strip()),
         specs=document_specs(),
-        organisation=ORGANISATION_NAME,
+        organisation=app_settings.current().organisation_name,
         history=_mask_history(history or []),
         current_document=mask_nric(current_document),
         current_template_id=current_template_id,
@@ -119,15 +135,13 @@ async def generate(
         user_texts=[mask_nric(m["content"]) for m in (history or []) if m["role"] == "user"]
         + ([mask_nric(approved_document)] if approved_document else []),
         ai_document=mask_nric(ai_document),
+        example_pool=example_pool(user),
     )
+    if _ai_slots.locked():
+        yield StepEvent("plan", "waiting", WAITING_NOTE)
     try:
-        async for event in run_generation(get_provider(), request):
-            # Mask NRICs in AI output too, in case the model reproduces one.
-            if isinstance(event, TokenEvent):
-                yield event  # Partial tokens are masked once complete, in the ResultEvent.
-            elif isinstance(event, ResultEvent):
-                yield _masked_result(event)
-            else:
+        async with _ai_slots:
+            async for event in _run(request):
                 yield event
     except GrimoireError as error:
         logger.warning("Generation failed: %s | %s", error.user_message, error.detail)
@@ -135,6 +149,30 @@ async def generate(
     except Exception:  # Last-resort safety net: never crash the interface.
         logger.exception("Unexpected error during generation")
         yield ErrorEvent("Something unexpected went wrong. Please try again.")
+
+
+async def _run(request: GenerationRequest) -> AsyncIterator[GatewayEvent]:
+    """Run the AI loop for one request, masking NRICs in what it returns."""
+    async for event in run_generation(get_provider(), request):
+        # Mask NRICs in AI output too, in case the model reproduces one.
+        if isinstance(event, TokenEvent):
+            yield event  # Partial tokens are masked once complete, in the ResultEvent.
+        elif isinstance(event, ResultEvent):
+            yield _masked_result(event)
+        else:
+            yield event
+
+
+def example_pool(user: CurrentUser | None) -> list[Example]:
+    """Finalized documents this user's drafts may follow (RAG): their own and shared ones, never excluded ones.
+
+    Read-only: retrieval only reads the latest finalized version of each document and never changes it.
+    Empty when an admin has switched examples off in Settings.
+    """
+    if user is None or not app_settings.current().use_examples:
+        return []
+    return [Example(r.document_id, r.title, r.template_id, r.language, r.version_no, mask_nric(r.content_md))
+            for r in repo.example_candidates(user.id)]
 
 
 def _masked_result(result: ResultEvent) -> ResultEvent:
@@ -155,7 +193,7 @@ async def review(
     request = GenerationRequest(
         user_message=mask_nric("\n".join(requests)[-REVIEW_REQUEST_CHARS:] or "(no request: the user wrote this document themselves)"),
         specs=document_specs(),
-        organisation=ORGANISATION_NAME,
+        organisation=app_settings.current().organisation_name,
         current_document=mask_nric(current_document),
         current_template_id=template_id,
         language=language if language in SUPPORTED_LANGUAGES else "English",

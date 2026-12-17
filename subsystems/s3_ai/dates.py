@@ -36,6 +36,12 @@ MONTH_DAY_PATTERN = re.compile(rf"(?<![\w/]){_MONTH}\s+{_DAY}{_YEAR}(?![\w/])", 
 ISO_PATTERN = re.compile(r"(?<![\d/.-])(\d{4})-(\d{1,2})-(\d{1,2})(?!\d|[/.-]\d)")
 NUMERIC_WITH_YEAR_PATTERN = re.compile(r"(?<![\d/.-])(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d|[/.-]\d)")
 NUMERIC_SHORT_PATTERN = re.compile(r"(?<![\d/.-])(\d{1,2})/(\d{1,2})(?!\d|[/.-]\d)")  # 24/12 (slash only: "1.5" is a number)
+# Ranges that name the month once: "24 to 26 Dec", "24-26 December 2026", "Dec 24 to 26", "12月24日至26日".
+_TO = r"\s*(?:-|–|—|to|until|till|through|hingga|sehingga|sampai)\s*"
+DAY_RANGE_PATTERN = re.compile(rf"(?<![\w/]){_DAY}{_TO}{_DAY}\s+(?:of\s+)?{_MONTH}{_YEAR}(?![\w/])", re.IGNORECASE)
+MONTH_RANGE_PATTERN = re.compile(rf"(?<![\w/]){_MONTH}\s+{_DAY}{_TO}{_DAY}{_YEAR}(?![\w/])", re.IGNORECASE)
+CHINESE_RANGE_PATTERN = re.compile(
+    rf"(?:([0-9０-９]{{4}})\s*年\s*)?({_CN_NUMBER})\s*月\s*({_CN_NUMBER})\s*[日号號]?\s*(?:至|到|-|–|—|~|～)\s*({_CN_NUMBER})\s*[日号號]")
 CHINESE_PATTERN = re.compile(rf"(?:([0-9０-９]{{4}})\s*年\s*)?({_CN_NUMBER})\s*月\s*({_CN_NUMBER})\s*[日号號]")
 
 _CN_DIGITS = {"〇": 0, "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -111,6 +117,22 @@ def find_dates(text: str, include_short_numeric: bool = True) -> list[DateMentio
             return
         found.append((start, end, DateMention(match.group(0).strip(), day, month, year)))
 
+    def add_range(match: re.Match, first: int | None, last: int | None, month: int | None, year: int | None) -> None:
+        """Record both ends of a range written with one month ('24 to 26 Dec')."""
+        if None in (first, last, month) or not (1 <= month <= 12 and 1 <= first <= 31 and 1 <= last <= 31):
+            return
+        start, end = match.span()
+        if any(start < e and s < end for s, e, _ in found):
+            return
+        found.append((start, start, DateMention(match.group(0).strip(), first, month, year)))
+        found.append((start, end, DateMention(match.group(0).strip(), last, month, year)))
+
+    for m in CHINESE_RANGE_PATTERN.finditer(text):
+        add_range(m, _chinese_number(m.group(3)), _chinese_number(m.group(4)), _chinese_number(m.group(2)), _full_year(m.group(1)))
+    for m in DAY_RANGE_PATTERN.finditer(text):
+        add_range(m, int(m.group(1)), int(m.group(2)), MONTH_NUMBERS[m.group(3).lower()], _full_year(m.group(4)))
+    for m in MONTH_RANGE_PATTERN.finditer(text):
+        add_range(m, int(m.group(2)), int(m.group(3)), MONTH_NUMBERS[m.group(1).lower()], _full_year(m.group(4)))
     for m in CHINESE_PATTERN.finditer(text):
         add(m, _chinese_number(m.group(3)), _chinese_number(m.group(2)), _full_year(m.group(1)))
     for m in ISO_PATTERN.finditer(text):

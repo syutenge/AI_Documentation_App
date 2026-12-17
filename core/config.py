@@ -57,6 +57,11 @@ class Settings:
         return self.data_dir / "backups"
 
     @property
+    def branding_dir(self) -> Path:
+        """Return the folder where an uploaded organisation logo is stored."""
+        return self.data_dir / "branding"
+
+    @property
     def uploads_dir(self) -> Path:
         """Return the folder where uploaded images are stored."""
         return self.data_dir / "uploads"

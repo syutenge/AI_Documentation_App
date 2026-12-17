@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pypandoc
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Cm, Pt, RGBColor
 
 from core.errors import ExportError
 
@@ -24,6 +26,10 @@ logger = logging.getLogger("grimoire.export")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_DIR = PROJECT_ROOT / "assets"
 REFERENCE_DOCX = ASSETS_DIR / "reference.docx"
+DEFAULT_LOGO = ASSETS_DIR / "logo.png"
+HEADER_ALIGNMENTS = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT}
+HEADER_LOGO_WIDTH_CM = 1.3
+BRAND_COLOUR = RGBColor(0x4B, 0x2E, 0x83)  # Matches the heading colour in reference.docx.
 
 # Longest a Word conversion may take before its private Word instance is stopped.
 WORD_TIMEOUT_SECONDS = 90
@@ -40,6 +46,17 @@ MAX_SLUG_LENGTH = 40
 # Pandoc must never read files or fetch URLs named in a document: an image path such as
 # C:/somewhere/file.png would otherwise be copied into the exported DOCX. --sandbox forbids that.
 PANDOC_SAFETY_ARGS = ["--sandbox"]
+
+
+@dataclass(frozen=True)
+class HeaderBranding:
+    """What goes in the page header of every exported document."""
+
+    organisation: str
+    tagline: str = ""
+    logo: Path = DEFAULT_LOGO
+    alignment: str = "left"  # left, center or right
+    layout: str = "beside"  # beside, above (logo over the name), logo_only, text_only or none
 
 
 @dataclass(frozen=True)
@@ -80,8 +97,39 @@ def sha256_of(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def render_docx(markdown: str, output: Path, properties: DocumentProperties) -> None:
-    """Convert Markdown to a styled Word document and fill in its document properties."""
+def apply_header(document, branding: HeaderBranding) -> None:
+    """Replace the page header with the organisation's logo, name and tagline, aligned as chosen."""
+    for section in document.sections:
+        header = section.header
+        header.is_linked_to_previous = False
+        paragraphs = header.paragraphs
+        for extra in paragraphs[1:]:
+            extra._element.getparent().remove(extra._element)
+        paragraph = paragraphs[0]
+        for run in list(paragraph.runs):
+            run._element.getparent().remove(run._element)
+        paragraph.alignment = HEADER_ALIGNMENTS.get(branding.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+        if branding.layout == "none":
+            continue  # An empty header: for letterhead paper that already has the company details printed.
+        logo = branding.logo if branding.logo.exists() else DEFAULT_LOGO
+        show_logo = branding.layout != "text_only" and logo.exists()
+        show_text = branding.layout != "logo_only"
+        if show_logo:
+            paragraph.add_run().add_picture(str(logo), width=Cm(HEADER_LOGO_WIDTH_CM))
+        if show_text:
+            if show_logo and branding.layout == "above":
+                paragraph.add_run().add_break()  # Name on its own line under the logo.
+            spacer = "   " if show_logo and branding.layout == "beside" else ""
+            name = paragraph.add_run(f"{spacer}{branding.organisation}")
+            name.bold, name.font.size, name.font.color.rgb = True, Pt(14), BRAND_COLOUR
+            if branding.tagline:
+                paragraph.add_run().add_break()
+                paragraph.add_run(branding.tagline).font.size = Pt(8)
+
+
+def render_docx(markdown: str, output: Path, properties: DocumentProperties,
+                branding: HeaderBranding | None = None) -> None:
+    """Convert Markdown to a styled Word document, set its header and fill in its document properties."""
     if not REFERENCE_DOCX.exists():
         raise ExportError("The Word style file is missing. Run: python -m scripts.build_assets",
                           detail=str(REFERENCE_DOCX))
@@ -95,6 +143,8 @@ def render_docx(markdown: str, output: Path, properties: DocumentProperties) -> 
         raise ExportError("Could not create the Word document.", detail=str(error)) from error
 
     document = Document(str(output))
+    if branding is not None:
+        apply_header(document, branding)
     core = document.core_properties
     core.title = properties.title
     core.author = properties.author

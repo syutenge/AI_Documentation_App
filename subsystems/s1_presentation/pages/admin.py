@@ -7,6 +7,7 @@ from core.errors import GrimoireError
 from subsystems.s1_presentation.components.preview import PREVIEW_CSS, show_preview
 from subsystems.s1_presentation.session import current_user, log_out, seconds_left, touch
 from subsystems.s2_gateway import admin as admin_service
+from subsystems.s2_gateway import app_settings
 from subsystems.s2_gateway.auth import (
     ROLE_ADMIN,
     ROLE_USER,
@@ -35,7 +36,7 @@ class AdminPage:
 
     # ------------------------------------------------------------------ layout
     def build(self) -> None:
-        """Create the header and the five tabs."""
+        """Create the header and the six tabs."""
         ui.add_css(PREVIEW_CSS)
         with ui.header().classes("items-center bg-slate-800"):
             ui.label("Grimoire").classes("text-xl font-bold")
@@ -52,6 +53,7 @@ class AdminPage:
             users_tab = ui.tab("Users", icon="group")
             activity_tab = ui.tab("Activity", icon="history")
             backups_tab = ui.tab("Backups", icon="backup")
+            settings_tab = ui.tab("Settings", icon="settings")
         with ui.tab_panels(tabs, value=dashboard_tab).classes("w-full"):
             with ui.tab_panel(dashboard_tab):
                 self.dashboard_box = ui.column().classes("w-full gap-4")
@@ -66,6 +68,8 @@ class AdminPage:
                     ui.button("Export to Excel", icon="table_view", on_click=self.export_activity).props("outline dense")
             with ui.tab_panel(backups_tab):
                 self._build_backups()
+            with ui.tab_panel(settings_tab):
+                self._build_settings()
         tabs.on_value_change(self._tab_changed)
         self.refresh_dashboard()
         ui.timer(TIMEOUT_CHECK_SECONDS, self.check_timeout)
@@ -150,10 +154,10 @@ class AdminPage:
         ) if part)
         with ui.expansion(row.title, caption=caption, icon="description").classes("w-full border rounded") as panel:
             body = ui.column().classes("w-full")
-        panel.on_value_change(lambda e, b=body, doc_id=row.id: self._show_versions(b, doc_id) if e.value else None)
+        panel.on_value_change(lambda e, b=body, r=row: self._show_versions(b, r.id, r.example_status) if e.value else None)
 
-    def _show_versions(self, box, document_id: int) -> None:
-        """Fill an expanded document with its versions, a preview button and download buttons."""
+    def _show_versions(self, box, document_id: int, example_status: str = "") -> None:
+        """Fill an expanded document with its versions, preview/download buttons and its example setting."""
         box.clear()
         try:
             items = admin_service.versions(self.admin, document_id)
@@ -162,6 +166,10 @@ class AdminPage:
                 ui.label(error.user_message).classes("text-red-600")
             return
         with box:
+            with ui.row().classes("w-full items-center gap-2"):
+                ui.label("Writing example:").classes("text-sm text-gray-600")
+                ui.select(admin_service.EXAMPLE_CHOICES, value=example_status,
+                          on_change=lambda e, d=document_id: self.set_example(d, e.value)).props("dense outlined").classes("w-72")
             for version in items:
                 with ui.row().classes("w-full items-center gap-2"):
                     ui.label(f"Version {version.version_no}").classes("font-medium w-24")
@@ -170,6 +178,16 @@ class AdminPage:
                     for file in version.files:
                         ui.button(file.format.upper(), icon="download",
                                   on_click=lambda f=file: self.download(f.id)).props("outline dense")
+
+    def set_example(self, document_id: int, status: str) -> None:
+        """Save whether this document may guide other users' drafts (RAG)."""
+        touch()
+        try:
+            admin_service.set_example_status(self.admin, document_id, status or "")
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            return
+        ui.notify("Saved. This applies to the next drafts written.", type="positive")
 
     def preview(self, version: admin_service.VersionInfo) -> None:
         """Show a finalized version in a read-only dialog."""
@@ -364,6 +382,93 @@ class AdminPage:
                 rows=[r.__dict__ for r in rows],
                 pagination=20,
             ).classes("w-full").props("dense flat bordered")
+
+    # ------------------------------------------------------------------ settings
+    def _build_settings(self) -> None:
+        """Organisation details, logo and header alignment for exported documents, and the examples switch."""
+        current = app_settings.current()
+        ui.label("Settings").classes("text-lg font-semibold")
+        ui.label("Used for documents finalized from now on. Documents already finalized keep the branding they "
+                 "were saved with, because they are permanent records.").classes("text-sm text-gray-500")
+        with ui.row().classes("w-full gap-8 items-start"):
+            with ui.column().classes("w-96 gap-2"):
+                self.s_org = ui.input("Organisation name", value=current.organisation_name).props("outlined dense counter maxlength=80").classes("w-full")
+                self.s_clinic = ui.input("Clinic name (medical certificates)", value=current.clinic_name).props("outlined dense counter maxlength=80").classes("w-full")
+                self.s_tagline = ui.input("Line under the name (optional)", value=current.tagline).props("outlined dense counter maxlength=120").classes("w-full")
+                self.s_layout = ui.select(app_settings.HEADER_LAYOUTS, value=current.header_layout,
+                                          label="Header layout").props("outlined dense").classes("w-full")
+                ui.label("Header position").classes("text-sm text-gray-600 mt-1")
+                self.s_align = ui.toggle(app_settings.ALIGNMENTS, value=current.header_alignment)
+                self.s_examples = ui.switch("Use finalized documents as writing examples", value=current.use_examples)
+                ui.label("When on, the AI is shown similar approved documents (the user's own, plus any marked as "
+                         "shared examples) to copy their structure and wording, never their facts.").classes("text-xs text-gray-500")
+                for control in (self.s_org, self.s_tagline, self.s_align, self.s_layout):
+                    control.on_value_change(self._refresh_header_preview)
+                ui.button("Save settings", icon="save", on_click=self.save_settings).props("unelevated").classes("mt-2")
+            with ui.column().classes("grow gap-2"):
+                ui.label("Logo").classes("font-medium")
+                ui.upload(label="Upload a PNG or JPEG (max 2 MB)", auto_upload=True, max_file_size=app_settings.MAX_LOGO_BYTES,
+                          on_upload=self.upload_logo, on_rejected=lambda: ui.notify("The logo must be smaller than 2 MB.", type="warning"))\
+                    .props("accept='.png,.jpg,.jpeg' flat bordered").classes("w-80")
+                ui.button("Use the default logo", icon="restart_alt", on_click=self.reset_logo).props("flat dense")
+                ui.label("Preview of the page header").classes("font-medium mt-4")
+                self.header_preview = ui.element("div").classes("w-full max-w-[640px] border rounded bg-white p-4")
+        self._refresh_header_preview()
+
+    def _refresh_header_preview(self) -> None:
+        """Draw the header as it will look in exported documents."""
+        current = app_settings.current()
+        side = self.s_align.value or "left"
+        layout = self.s_layout.value or "beside"
+        row_align = {"left": "justify-start", "center": "justify-center", "right": "justify-end"}[side]
+        col_align = {"left": "items-start", "center": "items-center", "right": "items-end"}[side]
+        text_align = {"left": "text-left", "center": "text-center", "right": "text-right"}[side]
+        self.header_preview.clear()
+        with self.header_preview:
+            if layout == "none":
+                ui.label("No header: the page starts with the document itself.").classes("text-sm text-gray-500 italic")
+                return
+            box = ui.row().classes(f"w-full items-center gap-3 {row_align}") if layout == "beside" \
+                else ui.column().classes(f"w-full gap-1 {col_align}")
+            with box:
+                if layout != "text_only":
+                    ui.image(app_settings.logo_data_uri(current)).classes("w-12 h-12").props("fit=contain")
+                if layout != "logo_only":
+                    with ui.column().classes(f"gap-0 {col_align} {text_align}"):
+                        ui.label(self.s_org.value or "").classes("text-lg font-bold").style("color: #4B2E83")
+                        if self.s_tagline.value:
+                            ui.label(self.s_tagline.value).classes("text-xs text-gray-600")
+
+    def save_settings(self) -> None:
+        """Check and save the settings."""
+        touch()
+        try:
+            app_settings.save(self.admin, self.s_org.value, self.s_clinic.value, self.s_tagline.value,
+                              self.s_align.value, bool(self.s_examples.value), self.s_layout.value)
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            return
+        ui.notify("Settings saved. They apply to documents finalized from now on.", type="positive")
+        self._refresh_header_preview()
+
+    async def upload_logo(self, event) -> None:
+        """Check the uploaded image and use it as the logo."""
+        touch()
+        data = await event.file.read()
+        try:
+            await run.io_bound(app_settings.upload_logo, self.admin, data)
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            return
+        ui.notify("Logo updated.", type="positive")
+        self._refresh_header_preview()
+
+    def reset_logo(self) -> None:
+        """Go back to the default logo."""
+        touch()
+        app_settings.reset_logo(self.admin)
+        ui.notify("Using the default logo again.", type="positive")
+        self._refresh_header_preview()
 
     def _build_backups(self) -> None:
         """A button to back up now and the list of existing backups."""
