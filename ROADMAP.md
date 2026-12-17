@@ -16,6 +16,11 @@
 | 6b | "My documents" page, admin dashboard, Excel export | Done |
 | 6c | REST API (`/api/v1`) with token auth and tests | Done |
 | 6e | Fixes from testing (reviewer dates, language, new document type, date ranges, translated markers), admin branding settings, "waiting" message, RAG over finalized documents, double-click .bat files | Done |
+| 6f | Admin → Templates: create, edit and switch document types in the app; header layouts; chat-language replies; past weekdays ("last Saturday") | Done |
+| 6g | Create a template from an uploaded Word, Excel or PDF sample, kept as a layout example | Done |
+| 6h | Long-notes test fixes: day words as dates per language, fix limited to flagged lines, reviewer claims checked in code, pasted AI instructions warned about and removed | Done |
+| 6i | Incident-report test fixes: drafts padded with empty lines end cleanly, sign-off lines as labels, Damage and Impact section, dates rewritten in house style by code, totals the model adds up are flagged | Done |
+| 6j | General quality checks instead of per-prompt fixes: every number in a draft must come from the notes, every fact in the notes must reach a new draft, periods counted by code, weekdays corrected, pasted instructions never count as facts; evaluation set (`evals/`) with dev and unseen cases | Done |
 | 7 | Construction templates (AI, SOI, payment certificate, register) | Optional |
 | 9 | Presentation | Day 9–10 |
 

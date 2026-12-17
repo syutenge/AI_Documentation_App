@@ -12,7 +12,7 @@ from core.errors import NotFoundError
 from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s2_gateway.library import LibraryRow, VersionInfo
-from subsystems.s4_documents.catalog import TEMPLATES
+from subsystems.s2_gateway import templates
 from subsystems.s4_documents.spreadsheet import table_to_xlsx
 from subsystems.s5_records import repositories as repo
 
@@ -37,8 +37,8 @@ def _own_document(user: CurrentUser, document_id: int):
 
 def my_filters(user: CurrentUser) -> MyFilters:
     """Return the document types the user has finalized, for the type filter."""
-    used = {r.template_name for r in lib.rows(author_id=user.id)}
-    return MyFilters(templates={t.id: t.name for t in TEMPLATES if t.name in used})
+    used = {r.template_id for r in lib.rows(author_id=user.id)}
+    return MyFilters(templates={tid: templates.get(tid).name for tid in sorted(used)})
 
 
 def my_documents(user: CurrentUser, search: str = "", template_id: str = "",

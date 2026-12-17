@@ -124,6 +124,31 @@ class ExampleDocument(SQLModel, table=True):
     updated_by: int | None = Field(default=None, foreign_key="users.id")
 
 
+class CustomTemplate(SQLModel, table=True):
+    """A document type an admin created in the app (built-in types live in code, in the template catalog).
+
+    Never deleted, because finalized documents refer to it by id: it is switched off instead.
+    """
+
+    __tablename__ = "custom_templates"
+
+    id: str = Field(primary_key=True)  # "custom_<name>", fixed once created.
+    name: str = Field(index=True)
+    category: str
+    description: str
+    instructions: str
+    headings: str = ""  # One required section heading per line.
+    ready_when: str = ""
+    name_chinese: str = ""
+    name_malay: str = ""
+    # Text of a sample document the template was made from: new drafts follow its layout (never its facts).
+    sample_text: str = ""
+    is_active: bool = True
+    created_by: int | None = Field(default=None, foreign_key="users.id")
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
 class AppSetting(SQLModel, table=True):
     """One setting an admin can change in the app (organisation name, logo, header alignment...)."""
 

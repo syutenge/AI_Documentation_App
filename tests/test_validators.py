@@ -125,4 +125,4 @@ def test_dummy_address_is_flagged_unless_user_wrote_it():
 def test_grounding_problems_are_actionable():
     """Problems tell the fix step what to replace."""
     problems = grounding_problems("Delivered 30 December 2026 to 1 Main Street.", ["letter"], TODAY)
-    assert len(problems) == 2 and "TO BE CONFIRMED" in problems[0]
+    assert len(problems) == 3 and "TO BE CONFIRMED" in problems[0]  # The date, the street number and the address.

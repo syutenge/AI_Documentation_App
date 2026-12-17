@@ -26,6 +26,22 @@ MONTH_NUMBERS = {
 }
 ENGLISH_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
                   "August", "September", "October", "November", "December"]
+MALAY_MONTHS = ["Januari", "Februari", "Mac", "April", "Mei", "Jun", "Julai",
+                "Ogos", "September", "Oktober", "November", "Disember"]
+MALAY_WEEKDAYS = ["Isnin", "Selasa", "Rabu", "Khamis", "Jumaat", "Sabtu", "Ahad"]
+CHINESE_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]
+
+
+def written_date(day: date, language: str = "English", weekday: bool = True) -> str:
+    """A date as the house style writes it in each language: 'Friday 18 December 2026', '2026年12月18日（星期五）',
+    'Jumaat 18 Disember 2026'. Tamil documents use the English form, which Singapore offices also use."""
+    if language.startswith("Chinese"):
+        return f"{day.year}年{day.month}月{day.day}日" + (f"（星期{CHINESE_WEEKDAYS[day.weekday()]}）" if weekday else "")
+    if language == "Bahasa Melayu":
+        return (f"{MALAY_WEEKDAYS[day.weekday()]} " if weekday else "") + f"{day.day} {MALAY_MONTHS[day.month - 1]} {day.year}"
+    return (f"{day:%A} " if weekday else "") + f"{day.day} {ENGLISH_MONTHS[day.month - 1]} {day.year}"
+
+
 _MONTH = "(" + "|".join(sorted(MONTH_NUMBERS, key=len, reverse=True)) + r")\.?"
 _DAY = r"(\d{1,2})(?:st|nd|rd|th)?"
 _YEAR = r"(?:,?\s+(\d{4}))?"
@@ -59,6 +75,8 @@ WEEKDAY_WORDS = [  # Monday first, matching date.weekday()
 ]
 TODAY_WORDS = ["today", "hari ini", "今天", "今日"]
 TOMORROW_WORDS = ["tomorrow", "esok", "明天", "明日"]
+YESTERDAY_WORDS = ["yesterday", "semalam", "昨天", "昨日"]
+LAST_WEEK_WORDS = ["last week", "minggu lepas", "上周", "上星期", "上个星期", "上礼拜"]
 NEXT_WEEK_WORDS = ["next week", "minggu depan", "下周", "下星期", "下个星期", "下礼拜"]
 
 
@@ -169,8 +187,86 @@ def _contains_word(text: str, word: str) -> bool:
     return word in text
 
 
+def past_phrases(text: str, today: date) -> list[tuple[str, date]]:
+    """Phrases pointing back in time ('last saturday', 'yesterday', 上周六, 'sabtu lepas') and the date each means."""
+    lower = text.lower()
+    found: list[tuple[str, date]] = []
+    for word in YESTERDAY_WORDS:
+        if _contains_word(lower, word):
+            found.append((word, today - timedelta(days=1)))
+    for index, names in enumerate(WEEKDAY_WORDS):
+        back = (today.weekday() - index) % 7 or 7  # The most recent such day before today.
+        for name in names:
+            if name.isascii():
+                pattern = rf"\b(?:last|this past|past)\s+{re.escape(name)}\b|\b{re.escape(name)}\s+(?:lepas|last week)\b"
+            else:
+                pattern = rf"上个?(?:周|星期|礼拜)?{re.escape(name[-1])}" if name.startswith(("周", "星期", "礼拜")) else ""
+            for match in re.finditer(pattern, lower) if pattern else []:
+                found.append((match.group(0), today - timedelta(days=back)))
+    # "last Saturday and Sunday": a weekday joined on to a past one is in the past too.
+    ascii_names = {name: index for index, names in enumerate(WEEKDAY_WORDS) for name in names if name.isascii()}
+    for phrase, _ in list(found):
+        start = lower.find(phrase)
+        position = start + len(phrase) if start >= 0 else -1
+        while position >= 0:
+            # Allow a short stretch in the same sentence, e.g. "last saturday 9am to 1pm and sunday".
+            joined = re.match(r"[^.!?\n]{0,30}?(?:,|\band\b|&|\bor\b|\bto\b|-)\s*([a-z]+)\b", lower[position:])
+            if not joined or joined.group(1) not in ascii_names:
+                break
+            index = ascii_names[joined.group(1)]
+            found.append((joined.group(1), today - timedelta(days=(today.weekday() - index) % 7 or 7)))
+            position += joined.end()
+    for word in LAST_WEEK_WORDS:
+        if _contains_word(lower, word) and not any(word in phrase for phrase, _ in found):
+            found.append((word, today - timedelta(days=7)))
+    return found
+
+
+SPAN_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "fourteen": 14}
+_SPAN_LENGTH = r"(\d{1,3}|" + "|".join(SPAN_NUMBERS) + r")[\s-]*(?:calendar\s+)?(days?|weeks?)\b"
+_SPAN_START = (r"(today|tomorrow|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?(?:,?\s+\d{4})?|[A-Za-z]{3,9}\.?\s+\d{1,2}"
+               r"(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}/\d{1,2}(?:/\d{2,4})?)")
+_SPAN_FROM = r"(?:starting(?:\s+from)?|from|beginning|commencing|w\.?e\.?f\.?|with effect from)"
+# "2 days starting today", "3 days' MC from 4 Jan", "1 week of leave from tomorrow".
+# Up to three words may sit between the length and the start ("3 days annual leave from 5 jan").
+SPAN_LENGTH_FIRST = re.compile(rf"\b{_SPAN_LENGTH}(?:['\u2019])?(?:\s+(?!from\b|starting\b|within\b)[a-z']+){{0,3}}?\s*,?\s*"
+                               rf"{_SPAN_FROM}\s+{_SPAN_START}", re.IGNORECASE)
+# "from 4 Jan for 3 days", "starting today for 2 days".
+SPAN_START_FIRST = re.compile(rf"\b{_SPAN_FROM}\s+{_SPAN_START}\s*,?\s+for\s+{_SPAN_LENGTH}", re.IGNORECASE)
+
+
+def span_phrases(text: str, today: date) -> list[tuple[str, date, date]]:
+    """Periods given as a length and a start ('2 days starting today'), with their first and last day (inclusive).
+
+    Code counts the days, because the model gets it wrong ('2 days starting 17 December' became 17 to 19 December).
+    Working days are not counted here: public holidays and weekends need a person.
+    """
+    found: list[tuple[str, date, date]] = []
+    matches = [(m, m.group(1), m.group(2), m.group(3)) for m in SPAN_LENGTH_FIRST.finditer(text)]
+    matches += [(m, m.group(2), m.group(3), m.group(1)) for m in SPAN_START_FIRST.finditer(text)]
+    for match, length, unit, start_text in matches:
+        if re.search(r"\bwithin\s*$", text[:match.start()], re.IGNORECASE):
+            continue  # "within 5 days from today" is a deadline, not a period of leave.
+        start_word = start_text.lower()
+        if start_word in ("today", "tomorrow"):
+            start = today + timedelta(days=0 if start_word == "today" else 1)
+        else:
+            mentions = find_dates(start_text)
+            if not mentions:
+                continue
+            start = mentions[0].as_date(mentions[0].year or nearest_year(mentions[0].day, mentions[0].month, today))
+            if start is None:
+                continue
+        count = int(length) if length.isdigit() else SPAN_NUMBERS[length.lower()]
+        days = count * (7 if unit.lower().startswith("week") else 1)
+        if 1 <= days <= 366:
+            found.append((match.group(0).strip(), start, start + timedelta(days=days - 1)))
+    return found
+
+
 def relative_dates(text: str, today: date) -> set[date]:
-    """Dates the text refers to with words such as 'today', 'tomorrow', 'next week', 'fri', 明天 or esok."""
+    """Dates the text refers to with words such as 'today', 'tomorrow', 'next week', 'fri', 'last sat', 明天 or esok."""
     lower = text.lower()
     found: set[date] = set()
     if any(_contains_word(lower, w) for w in TODAY_WORDS):
@@ -179,14 +275,54 @@ def relative_dates(text: str, today: date) -> set[date]:
         found.add(today + timedelta(days=1))
     if any(_contains_word(lower, w) for w in NEXT_WEEK_WORDS):
         found.add(today + timedelta(days=7))
+    past = past_phrases(lower, today)
+    found.update(day for _, day in past)
+    for _, first, last in span_phrases(text, today):
+        found.update({first, last})
+    # A weekday on its own means one of the coming two weeks; "last Saturday" is in the past and does not count.
+    remaining = lower
+    for phrase, _ in past:
+        remaining = re.sub(rf"(?<![a-z]){re.escape(phrase)}(?![a-z])", " ", remaining, count=1)
     for offset in range(1, RELATIVE_DAYS_AHEAD + 1):
         day = today + timedelta(days=offset)
-        if any(_contains_word(lower, w) for w in WEEKDAY_WORDS[day.weekday()]):
+        if any(_contains_word(remaining, w) for w in WEEKDAY_WORDS[day.weekday()]):
             found.add(day)
     return found
 
 
-def written_out(mention: DateMention, today: date) -> str:
-    """Write a date the house-style way, e.g. '24 December 2026', resolving a missing year."""
+# Words before a weekday that point to the coming one ("by fri", "next wed"). A weekday on its own is left to the
+# calendar, because in notes it often means a day just past ("downtime on sun morning").
+COMING_WEEKDAY_CUES = ["by", "next", "this", "this coming", "coming", "on or before", "before", "until", "till", "due",
+                       "depan", "ini", "下", "这", "这个", "本"]
+
+
+def coming_phrases(text: str, today: date) -> list[tuple[str, date]]:
+    """Phrases pointing to a coming day, with their dates: 'tomorrow', 'by fri', 'next wed', 'next week', 明天.
+
+    'next <weekday>' means the coming one (said on a Thursday, 'next wed' is six days away), as Singapore offices
+    usually mean it. 'next week' on its own means the same weekday a week from today ('same time next week').
+    """
+    lower = text.lower()
+    found: list[tuple[str, date]] = []
+    for offset in range(1, 8):
+        day = today + timedelta(days=offset)
+        for word in WEEKDAY_WORDS[day.weekday()]:
+            gap = "" if any("\u4e00" <= ch <= "\u9fff" for ch in word) else r"\s+"
+            cues = "|".join(re.escape(c) for c in sorted(COMING_WEEKDAY_CUES, key=len, reverse=True))
+            match = re.search(rf"(?<![a-z])(?:{cues}){gap}{re.escape(word)}(?![a-z])", lower)
+            if match:
+                found.append((match.group(0), day))
+                lower = lower.replace(match.group(0), " ", 1)  # So 下周三 is not also read as 下周 ("next week").
+                break
+    for words, offset in ((TODAY_WORDS, 0), (TOMORROW_WORDS, 1), (NEXT_WEEK_WORDS, 7)):
+        found.extend((word, today + timedelta(days=offset)) for word in words if _contains_word(lower, word))
+    return found
+
+
+def written_out(mention: DateMention, today: date, language: str = "English") -> str:
+    """Write a date the house-style way, e.g. '24 December 2026' or '2026年12月24日', resolving a missing year."""
     year = mention.year or nearest_year(mention.day, mention.month, today)
-    return f"{mention.day} {ENGLISH_MONTHS[mention.month - 1]} {year}"
+    try:
+        return written_date(date(year, mention.month, mention.day), language, weekday=False)
+    except ValueError:  # 31 February: leave the wording to the date check.
+        return f"{mention.day} {ENGLISH_MONTHS[mention.month - 1]} {year}"

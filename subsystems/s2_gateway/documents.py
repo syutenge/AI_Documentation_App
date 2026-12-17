@@ -16,7 +16,7 @@ from subsystems.s3_ai.loop import suggest_details
 from subsystems.s3_ai.provider import get_provider
 from subsystems.s3_ai.validators import find_placeholders
 from subsystems.s2_gateway import app_settings
-from subsystems.s4_documents.catalog import get_template
+from subsystems.s2_gateway import templates
 from subsystems.s4_documents.export import (
     DocumentProperties,
     download_name,
@@ -96,7 +96,7 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
     if not document_md.strip():
         raise ExportError("The page is empty. Ask for a document first.")
     document_md = mask_nric(document_md)
-    template = get_template(template_id)
+    template = templates.get(template_id)
     placeholders = find_placeholders(document_md)
 
     # A chat can hold more than one kind of document (minutes, then a leave request): only a finalized
@@ -111,7 +111,7 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
         existing = previous[-1]
         return FinalizeDraft(
             title=existing.title, company=existing.company, topic=existing.topic,
-            template_id=existing.template_id, template_name=get_template(existing.template_id).name,
+            template_id=existing.template_id, template_name=templates.get(existing.template_id).name,
             language=existing.language, next_version=repo.latest_version_no(existing.id) + 1,
             existing_document_id=existing.id, placeholders=placeholders,
         )

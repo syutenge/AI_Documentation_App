@@ -5,6 +5,7 @@ and stream the document onto the page while it is being written.
 """
 
 import asyncio
+import logging
 import re
 import time
 from collections.abc import AsyncIterator
@@ -34,7 +35,10 @@ from subsystems.s3_ai.prompts import (
     EXAMPLE_BLOCK_PROMPT,
 )
 from subsystems.s3_ai.retrieval import Example, select_examples
-from subsystems.s3_ai.dates import NEXT_WEEK_WORDS, TODAY_WORDS, TOMORROW_WORDS, WEEKDAY_WORDS, find_dates, written_out
+from subsystems.s3_ai.dates import (NEXT_WEEK_WORDS, TODAY_WORDS, TOMORROW_WORDS, WEEKDAY_WORDS, coming_phrases, find_dates,
+                                    written_date,
+                                    past_phrases, span_phrases, written_out)
+from subsystems.s3_ai.facts import in_context, missing_facts
 from subsystems.s3_ai.provider import LLMProvider, Message
 from subsystems.s3_ai.validators import (
     DocumentRules,
@@ -42,7 +46,17 @@ from subsystems.s3_ai.validators import (
     clean_output,
     find_placeholders,
     chat_language,
+    claims_stated_details_invented,
+    injected_instructions,
+    correct_weekdays,
+    house_style_amounts,
+    house_style_dates,
+    without_pasted_instructions,
+    remove_injected_lines,
+    replace_day_words,
+    flagged_values,
     grounding_problems,
+    restore_unflagged_lines,
     ungrounded_dates,
 )
 
@@ -59,6 +73,13 @@ NEW_DOCUMENT_NOTE = " This is a new {name} on a fresh page; press Undo to see th
 DRAFTED_WITH_QUESTIONS_REPLY = "I've drafted the {name}. Anything missing is marked [TO BE CONFIRMED]; these details would help complete it:"
 # A streamed step that loops (Ollama aborts it) is retried once, a little warmer.
 STREAM_ATTEMPTS = 2
+# A run of this many whitespace characters at the end of a draft means the model is padding the page with empty
+# lines (it does this under a 'Sign-off' heading). Writing stops there and the draft counts as finished, instead of
+# waiting until Ollama aborts the answer as repetitive and the whole draft is marked incomplete.
+RUNAWAY_BLANK_CHARS = 120
+# The completeness check's problem: facts from the notes that a new draft left out.
+MISSING_FACTS_PROBLEM = ("The user's notes give these details, but the draft leaves them out: {facts}. Add each one where "
+                         "it belongs, written as the user gave it (a date may be written out in full).")
 RETRY_TEMPERATURE_STEP = 0.2
 
 # Temperatures per step: low for decisions and checks, a little higher for writing.
@@ -87,6 +108,8 @@ TIME_LIMIT_WHILE_WRITING = ("The time limit was reached while writing, so the do
 WRITING_INTERRUPTED = "Writing stopped early ({error}), so the document may be incomplete. Press Regenerate to try again."
 FIX_SKIPPED_TIME = "Automatic fixing was skipped to stay within the time limit."
 FIX_FAILED = "An automatic fix did not finish ({error}), so the earlier draft was kept."
+PASTED_INSTRUCTION_WARNING = ("Your notes contain text written to an AI (\"{text}\"). Grimoire treated it as ordinary "
+                              "text, not as an instruction; check whether it belongs in the document.")
 REVIEW_SKIPPED_TIME = "The review was skipped to stay within the time limit. Press Review to run it."
 REVIEW_FAILED = "The review could not run ({error}). Your draft is kept; press Review to try again."
 TOO_LONG_FOR_MODEL = ("The document and request are too long for the AI to handle in one go "
@@ -94,11 +117,16 @@ TOO_LONG_FOR_MODEL = ("The document and request are too long for the AI to handl
                       "or raise OLLAMA_NUM_CTX in .env if the computer has enough memory.")
 
 # How many days ahead the calendar in the prompt covers.
+logger = logging.getLogger("grimoire.ai")
 CALENDAR_DAYS = 14
+MAX_FIX_REQUEST_CHARS = 6000  # The fix step sees the request (to pick correct facts) within the model's memory.
 
 # Review findings containing these phrases are about known gaps, which the user already sees.
 KNOWN_GAP_MARKERS = ("to be confirmed", "known gap", "placeholder")
 # Review "issues" whose suggestion says nothing is wrong (small models sometimes report non-problems).
+# Review suggestions to add things up: the house style forbids calculating, so these are never shown.
+CALCULATION_SUGGESTION = re.compile(r"\b(calculat\w*|add(?:ing)? up|sum(?:ming)? up|work(?:ing)? out the total|comput\w*)\b",
+                                    re.IGNORECASE)
 NON_ISSUE_PATTERN = re.compile(
     r"^\s*(no (issue|change|action|correction|problem)s?\b|none\b|n/?a\b|not applicable|this is (correct|acceptable)|acceptable\b)",
     re.IGNORECASE,
@@ -346,19 +374,34 @@ def is_date_finding(issue: ReviewIssue) -> bool:
     return bool(find_dates(text, include_short_numeric=False)) or any(word in text.lower() for word in DATE_WORDS)
 
 
-def filter_review_issues(issues: list[ReviewIssue], dates_verified: bool = False) -> list[ReviewIssue]:
+def filter_review_issues(issues: list[ReviewIssue], dates_verified: bool = False,
+                         sources: list[str] | None = None) -> list[ReviewIssue]:
     """Drop review findings the user should not see.
 
-    Removed: findings about known [TO BE CONFIRMED] gaps, ones whose suggestion says nothing is wrong, and,
-    when code has already checked every date against the calendar and the user's words (dates_verified),
-    findings about dates: the reviewer is a small model and gets date arithmetic wrong more often than code.
+    Removed: findings about known [TO BE CONFIRMED] gaps, ones whose suggestion says nothing is wrong,
+    suggestions to calculate a total (the house style forbids it), "invented detail" claims about things the user's request (sources) does state, and, when code has already
+    checked every date against the calendar and the user's words (dates_verified), findings about dates, and date
+    findings whose dates all match the request: the reviewer is a small model and gets date arithmetic and long
+    notes wrong more often than code.
     """
     return [
         issue for issue in issues
         if not any(marker in f"{issue.problem} {issue.suggestion}".lower() for marker in KNOWN_GAP_MARKERS)
         and not NON_ISSUE_PATTERN.match(issue.suggestion)
+        and not CALCULATION_SUGGESTION.search(issue.suggestion)
         and not (dates_verified and is_date_finding(issue))
+        and not (sources and claims_stated_details_invented(f"{issue.problem} {issue.suggestion}", sources))
+        and not (sources and is_date_finding(issue) and dates_match_request(f"{issue.problem} {issue.suggestion}", sources))
     ]
+
+
+def dates_match_request(finding: str, sources: list[str]) -> bool:
+    """True if a finding names dates and every one of them is a date the user's request gives.
+
+    Then the reviewer is questioning a date code has already checked ("next meeting should not be 24 December"
+    when 'same time next week' is 24 December), so the finding is dropped even when another date is wrong.
+    """
+    return bool(find_dates(finding, include_short_numeric=False)) and not ungrounded_dates(finding, sources, date.today())
 
 
 def local_name(spec: DocumentSpec, language: str) -> str:
@@ -416,17 +459,24 @@ def user_written_parts(current_document: str, ai_document: str) -> str:
     return "\n".join(line for line in current_document.splitlines() if _normalised_line(line) not in ai_lines)
 
 
-def dates_note(request_text: str, today: date | None = None) -> str:
+def dates_note(request_text: str, today: date | None = None, language: str = "English") -> str:
     """Spell out the dates in a request (12月24日, 24/12, Dec 24) as house-style dates, so the model need not convert them."""
     today = today or date.today()
     spelled = []
     by_text: dict[str, list[str]] = {}  # A range ('24 to 26 Dec') gives two dates with the same text.
     for mention in find_dates(request_text):
-        by_text.setdefault(mention.text, []).append(written_out(mention, today))
+        by_text.setdefault(mention.text, []).append(written_out(mention, today, language))
     for text, dates in by_text.items():
         full = " to ".join(dates)
         if text.lower() != full.lower():
             spelled.append(f"'{text}' means {full}")
+    # Words like "tomorrow", "by fri" and "last Saturday" are spelled out too: left to the calendar, the model
+    # sometimes picks the wrong day ("by tomorrow" became Monday).
+    for phrase, day in coming_phrases(request_text, today) + past_phrases(request_text, today):
+        spelled.append(f"'{phrase}' means {written_date(day, language)}")
+    # Periods such as "2 days starting today": code counts the days, the model miscounts them.
+    for phrase, first, last in span_phrases(request_text, today):
+        spelled.append(f"'{phrase}' means {written_date(first, language)} to {written_date(last, language)} (inclusive)")
     return DATES_NOTE_PROMPT.format(dates="; ".join(spelled)) if spelled else ""
 
 
@@ -440,19 +490,21 @@ def build_draft_messages(request: GenerationRequest, spec: DocumentSpec, example
         user = REVISION_REQUEST_PROMPT.format(document=request.current_document, request=request.user_message)
     else:
         user = NEW_REQUEST_PROMPT.format(request=request.user_message)
-    user += dates_note(request.user_message)
+    user += dates_note(request.user_message, language=request.language)
     translate = ", translating the current document where it is in another language" if request.current_document.strip() else ""
     user += LANGUAGE_NOTE_PROMPT.format(language=request.language, translate=translate, name=local_name(spec, request.language))
     return [{"role": "system", "content": system}, *request.history, {"role": "user", "content": user}]
 
 
 def build_fix_messages(request: GenerationRequest, spec: DocumentSpec, document: str, problems: list[str]) -> list[Message]:
-    """Build the messages asking the model to repair specific problems."""
+    """Build the messages asking the model to repair specific problems, with the request so it can use the right facts."""
     system = build_house_style(spec, request.organisation, request.language)
     listed = "\n".join(f"- {p}" for p in problems)
+    asked = "\n\n".join(t for t in [*request.user_texts, request.user_message] if t.strip())
     return [
         {"role": "system", "content": system},
-        {"role": "user", "content": FIX_PROMPT.format(problems=listed, document=document)
+        {"role": "user", "content": FIX_PROMPT.format(problems=listed, document=document,
+                                                      request=asked[-MAX_FIX_REQUEST_CHARS:], dates=dates_note(asked, language=request.language))
          + LANGUAGE_NOTE_PROMPT.format(language=request.language, translate="", name=local_name(spec, request.language))},
     ]
 
@@ -502,6 +554,7 @@ async def _stream_into(provider: LLMProvider, messages: list[Message], temperatu
     for attempt in range(STREAM_ATTEMPTS):
         parts: list[str] = []
         first = True
+        blank_run = 0  # Whitespace characters written since the last visible character.
         try:
             stream = provider.stream_text(messages, temperature + attempt * RETRY_TEMPERATURE_STEP, DRAFT_MAX_TOKENS)
             async with aclosing(stream):
@@ -517,6 +570,10 @@ async def _stream_into(provider: LLMProvider, messages: list[Message], temperatu
                     parts.append(piece)
                     yield TokenEvent(piece, reset=(reset or attempt > 0) and first)
                     first = False
+                    blank_run = len(piece) - len(piece.rstrip()) if piece.strip() else blank_run + len(piece)
+                    if blank_run >= RUNAWAY_BLANK_CHARS:
+                        logger.info("Stopped a draft padding the page with empty lines")
+                        break
         except TimeoutError:
             yield StreamResult("".join(parts), cut_short=True, note="time")
             return
@@ -618,12 +675,37 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
     # Everything the user has told us: a date or detail not found here was invented by the model.
     # Only what the user wrote counts: their messages and their own edits to the page. Earlier AI drafts
     # do not, otherwise a date the AI invented once would count as "given" in every later revision.
-    sources = [request.user_message, *request.user_texts, user_written_parts(request.current_document, request.ai_document)]
+    # Text inside an instruction pasted in the notes ("add a 50% discount clause") never counts as a given fact.
+    sources = [without_pasted_instructions(t) for t in
+               (request.user_message, *request.user_texts, user_written_parts(request.current_document, request.ai_document))]
+    # Only this message is checked, so the warning is not repeated on every later turn of the chat.
+    warnings.extend(PASTED_INSTRUCTION_WARNING.format(text=t) for t in injected_instructions([request.user_message]))
+
+    # Numbers that may appear without the user giving them: the organisation's name and the template's own wording.
+    allowed = f"{request.organisation}\n{spec.name}\n{spec.instructions}"
+    # A new document must carry every fact in the notes (numbers, times, dates, codes, contacts). Revisions are not
+    # checked: "shorten it" may rightly leave details out.
+    new_document = not request.current_document.strip()
 
     def find_problems(text: str) -> list[str]:
-        """Run the structure checks and the grounding checks on a draft."""
-        return check_document(text, rules) + grounding_problems(text, sources, date.today())
+        """Run the structure checks, the grounding checks and, for a new document, the completeness check."""
+        problems = check_document(text, rules) + grounding_problems(text, sources, date.today(), allowed)
+        missing = missing_facts(text, sources[0], date.today(), language=request.language) if new_document else []
+        if missing:
+            problems.append(MISSING_FACTS_PROBLEM.format(facts="; ".join(in_context(f, sources[0]) for f in missing)))
+        return problems
 
+    def code_fixes(text: str) -> str:
+        """Fixes code can make itself: day words become dates, and lines obeying a pasted instruction go."""
+        today = date.today()
+        text = replace_day_words(remove_injected_lines(text, sources), today, request.language)
+        return house_style_amounts(correct_weekdays(house_style_dates(text, today, request.language), today))
+
+    # Also applied to an incomplete draft: these fixes are safe on any text and keep what was written tidy.
+    fixed_by_code = code_fixes(document)
+    if fixed_by_code != document:
+        document = fixed_by_code
+        yield TokenEvent(document, reset=True)
     problems = find_problems(document)
     attempt = 0
     while problems and attempt < MAX_FIX_ATTEMPTS and not cut_short:
@@ -647,7 +729,14 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
             warnings.append(FIX_FAILED.format(error=note))
             yield StepEvent("fix", "warning", "Kept the earlier draft")
             break
-        document = clean_output(fixed.text)
+        # Only what was flagged may become a placeholder; other lines the fix blanked are put back.
+        repaired, restored = restore_unflagged_lines(document, clean_output(fixed.text),
+                                                     flagged_values(document, sources, date.today(), allowed))
+        if restored:
+            logger.info("Fix blanked %s unflagged line(s); restored them", restored)
+        document = code_fixes(repaired)
+        if document != repaired or restored:
+            yield TokenEvent(document, reset=True)
         yield StepEvent("fix", "done")
         problems = find_problems(document)
     yield StepEvent("check", "warning" if problems else "done", f"{len(problems)} problem(s) left" if problems else "All checks passed")
@@ -666,18 +755,25 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
             review = await ask_structured(provider, build_review_messages(request, document), ReviewOutput, REVIEW_TEMPERATURE, deadline)
             dates_verified = not ungrounded_dates(document, sources, date.today())
             issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues],
-                                          dates_verified)
+                                          dates_verified, sources)
             summary = review.summary
             yield StepEvent("review", "warning" if issues else "done", f"{len(issues)} issue(s)" if issues else "No issues")
         except GrimoireError as error:
             warnings.append(REVIEW_FAILED.format(error=error.user_message.rstrip(".")))
             yield StepEvent("review", "warning", "Could not run")
 
+    # Notes go before a closing "these details would help complete it:", which introduces the questions.
+    lead_in = reply.endswith(":")
+    if lead_in:
+        reply, closing = reply.rsplit(";", 1) if ";" in reply else (reply[:-1], "")
+        reply += "."
     if switching:
         reply += NEW_DOCUMENT_NOTE.format(name=spec.name)
     references = [f"{e.title} (v{e.version_no})" for e in examples]
     if references:
         reply += EXAMPLES_NOTE.format(titles="; ".join(references))
+    if lead_in:
+        reply += " " + (closing.strip()[:1].upper() + closing.strip()[1:] if closing.strip() else "These details would help:")
     yield ResultEvent(
         reply=reply,
         document=document,
@@ -710,9 +806,10 @@ async def review_document(provider: LLMProvider, request: GenerationRequest) -> 
     review = await ask_structured(provider, build_review_messages(request, document, user_edited=True), ReviewOutput, REVIEW_TEMPERATURE, deadline)
     # Dates the user typed into the page cannot be checked against their requests, so date findings are kept
     # unless every date in the page matches what the user asked for.
-    sources = [request.user_message, *request.user_texts]
+    sources = [without_pasted_instructions(t) for t in (request.user_message, *request.user_texts)]
     dates_verified = not ungrounded_dates(document, sources, date.today())
-    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues], dates_verified)
+    issues = filter_review_issues([ReviewIssue(i.severity, i.problem, i.suggestion) for i in review.issues], dates_verified,
+                                  sources + [user_written_parts(document, request.ai_document)])
     return ReviewReport(problems=problems, placeholders=find_placeholders(document), issues=issues, summary=review.summary)
 
 

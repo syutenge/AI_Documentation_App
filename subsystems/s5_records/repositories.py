@@ -13,6 +13,7 @@ from subsystems.s5_records.models import (
     AppSetting,
     AuditLog,
     Chat,
+    CustomTemplate,
     ExampleDocument,
     Document,
     DocumentVersion,
@@ -408,6 +409,39 @@ def example_candidates(user_id: int, limit: int = 300) -> list[ExampleRow]:
     with get_session() as session:
         return [ExampleRow(d.id, d.title, d.template_id, d.language, v.version_no, v.content_md)
                 for d, v, _ in session.exec(query)]
+
+
+# ---------------------------------------------------------------------------
+# Custom templates
+# ---------------------------------------------------------------------------
+def list_custom_templates() -> list[CustomTemplate]:
+    """Every template an admin has created, active or not, oldest first."""
+    with get_session() as session:
+        return list(session.exec(select(CustomTemplate).order_by(CustomTemplate.created_at)))
+
+
+def get_custom_template(template_id: str) -> CustomTemplate | None:
+    """One admin-created template by id."""
+    with get_session() as session:
+        return session.get(CustomTemplate, template_id)
+
+
+def save_custom_template(template: CustomTemplate) -> CustomTemplate:
+    """Create or update an admin-created template."""
+    with get_session() as session:
+        existing = session.get(CustomTemplate, template.id)
+        if existing is None:
+            session.add(template)
+            session.flush()
+            session.refresh(template)
+            return template
+        for column in ("name", "category", "description", "instructions", "headings", "ready_when",
+                       "name_chinese", "name_malay", "sample_text", "is_active"):
+            setattr(existing, column, getattr(template, column))
+        existing.updated_at = now()
+        session.flush()
+        session.refresh(existing)
+        return existing
 
 
 # ---------------------------------------------------------------------------

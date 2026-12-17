@@ -16,6 +16,7 @@ pypandoc_binary==1.17       # Markdown -> DOCX conversion (bundles pandoc)
 python-docx==1.2.0          # DOCX properties and edits
 docxtpl==0.20.2             # Fill fixed-layout DOCX forms (instructions, certificates)
 openpyxl==3.1.5             # Excel export (instruction registers)
+pypdf==7.4.0                # Reading text from PDF samples uploaded as templates
 markdown==3.11.4            # Markdown -> HTML for the editor
 nh3==0.3.8                  # Sanitises AI-generated HTML before display
 pywin32==312; sys_platform == "win32"  # DOCX -> PDF through a private, hidden Microsoft Word instance

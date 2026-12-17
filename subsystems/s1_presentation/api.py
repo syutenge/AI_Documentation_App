@@ -37,7 +37,7 @@ from subsystems.s2_gateway.orchestrator import (
     generate,
     system_status,
 )
-from subsystems.s4_documents.catalog import TEMPLATES
+from subsystems.s2_gateway import templates as template_service
 
 logger = logging.getLogger("grimoire.api")
 
@@ -283,7 +283,7 @@ def create_api() -> FastAPI:
     @api.get("/v1/templates", response_model=list[TemplateOut], responses=ERRORS, tags=["documents"])
     async def templates(user: CurrentUser = Depends(current_api_user)) -> list[TemplateOut]:
         """List the document types Grimoire can write."""
-        return [TemplateOut(id=t.id, name=t.name, category=t.category, description=t.description) for t in TEMPLATES]
+        return [TemplateOut(id=t.id, name=t.name, category=t.category, description=t.description) for t in template_service.active_templates()]
 
     @api.post("/v1/generate", response_model=GenerateResponse, responses=ERRORS, tags=["documents"])
     async def generate_document(body: GenerateRequest, user: CurrentUser = Depends(current_api_user)) -> GenerateResponse:
@@ -292,7 +292,7 @@ def create_api() -> FastAPI:
         Takes 10-60 seconds. Nothing is stored; to keep a document, finalize it in the web interface.
         Only one document is generated at a time; a second request gets 429 and should retry shortly.
         """
-        if body.template_id and body.template_id not in {t.id for t in TEMPLATES}:
+        if body.template_id and not template_service.is_active(body.template_id):
             raise ApiProblem(400, f"Unknown template_id '{body.template_id}'. See GET /api/v1/templates.")
         if busy.locked():
             raise ApiProblem(429, "Grimoire is writing another document. Please try again in a minute.")

@@ -49,7 +49,7 @@ TEMPLATES: list[Template] = [
             "- Include a table in 'Leave Details' with: leave type, start date, end date, number of working days, and whether it is a half day.\n"
             "- Do not count working days yourself. If the number of days is not given, write [TO BE CONFIRMED: number of working days].\n"
             "- 'Work Coverage' states who covers urgent work and how to reach the employee, if given.\n"
-            "- End with an 'Approval' section containing blank lines for the manager's decision, name, signature and date."
+            "- End with an 'Approval' section with the lines 'Decision:', 'Name:', 'Signature:' and 'Date:', left empty."
         ),
         required_headings=["Employee Details", "Leave Details", "Reason", "Work Coverage", "Approval"],
         ready_when="the leave dates or the number of days.",
@@ -129,16 +129,21 @@ TEMPLATES: list[Template] = [
         description="A proposal seeking approval or funding for a project.",
         instructions=(
             "Write a persuasive but factual project proposal.\n"
-            "- 'Overview': the project in two or three sentences.\n"
-            "- 'Problem Statement': the problem or opportunity it addresses.\n"
-            "- 'Objectives': measurable objectives as a numbered list.\n"
+            "- 'Overview': the project in two or three sentences, naming the sponsor, project lead and vendor if given.\n"
+            "- 'Problem Statement': the problem or opportunity it addresses, with the figures the user gave.\n"
+            "- 'Objectives and Benefits': a numbered list of the aims and benefits the user stated. Never invent targets, "
+            "percentages, time frames or other figures to make them measurable.\n"
             "- 'Scope': what is included and what is excluded.\n"
             "- 'Timeline': a table of phases with dates only if the user gave them.\n"
-            "- 'Budget': a table of items and amounts in SGD. Use only amounts the user gave; do not add up totals yourself, write [TO BE CONFIRMED: total].\n"
-            "- 'Risks': a table with Risk, Impact and Mitigation.\n"
-            "- 'Approval': blank lines for the approver's name, signature and date."
+            "- 'Budget': a table of items and amounts in SGD, exactly as given (for example 'SGD 420.00 per user per year "
+            "for 30 users'). Never multiply, add up or work out percentages; write [TO BE CONFIRMED: total] for a total.\n"
+            "- 'Risks': a table with Risk, Impact and Mitigation, covering only the risks the user gave.\n"
+            "- 'Decision Required': the decision asked for, the deadline and the contact person with their details, "
+            "if given.\n"
+            "- 'Approval': the lines 'Approved by:', 'Signature:' and 'Date:', left empty."
         ),
-        required_headings=["Overview", "Problem Statement", "Objectives", "Scope", "Timeline", "Budget", "Risks", "Approval"],
+        required_headings=["Overview", "Problem Statement", "Objectives and Benefits", "Scope", "Timeline", "Budget",
+                           "Risks", "Decision Required", "Approval"],
         ready_when="what the project is.",
     ),
     Template(
@@ -152,12 +157,17 @@ TEMPLATES: list[Template] = [
             "- 'Description': what happened, in the order it happened.\n"
             "- 'Persons Involved': names and roles, and any injuries exactly as described. Never invent or assume injuries.\n"
             "- 'Immediate Actions Taken': what was done straight away.\n"
-            "- 'Root Cause': only if the user stated it; otherwise write [TO BE CONFIRMED: root cause investigation].\n"
+            "- 'Damage and Impact': each item of damage or disruption, with its cost exactly as given (for example "
+            "'Ceiling repair: SGD 1,200.00'); never add costs up, even if asked. Write 'None reported' if nothing was given.\n"
+            "- 'Root Cause': if the notes say what caused it, or what someone found when they checked (a plumber, "
+            "technician or officer), write that here as their finding. Use a placeholder for the root cause "
+            "investigation only when the notes give no cause at all.\n"
             "- 'Corrective Actions': a table with Action, Owner and Target Date.\n"
-            "- 'Sign-off': blank lines for the reporter and supervisor."
+            "- 'Sign-off': the lines 'Reported by:', 'Signature:', 'Date:', 'Reviewed by (Supervisor):', 'Signature:' "
+            "and 'Date:', left empty."
         ),
         required_headings=["Incident Details", "Description", "Persons Involved", "Immediate Actions Taken",
-                           "Root Cause", "Corrective Actions", "Sign-off"],
+                           "Damage and Impact", "Root Cause", "Corrective Actions", "Sign-off"],
         ready_when="what happened.",
     ),
     Template(
@@ -190,7 +200,7 @@ TEMPLATES: list[Template] = [
             "- A table 'Terms of Employment' with Position, Department, Reporting To, Start Date, Monthly Basic Salary (SGD), "
             "Probation Period, Working Hours and Annual Leave. Use only values the user gave.\n"
             "- A paragraph asking the candidate to sign and return a copy by a given date to accept.\n"
-            "- 'Yours sincerely,' then the sender's name and title, then an 'Acceptance' block with blank lines for the candidate's signature and date.\n"
+            "- 'Yours sincerely,' then the sender's name and title, then an 'Acceptance' block with the lines 'Signature:' and 'Date:' for the candidate, left empty.\n"
             f"- {NO_GUESSING}"
         ),
         required_patterns=[r"(?m)^\**Dear ", r"Yours sincerely", r"(?i)acceptance"],
@@ -279,7 +289,7 @@ TEMPLATES: list[Template] = [
             "- 'Certification': 'This is to certify that the above-named patient is unfit for duty from <start> to <end> "
             "(<n> day(s)) inclusive.' Use only dates and days the staff gave; never calculate the number of days.\n"
             "- Do not include a diagnosis unless the staff typed one, and never invent symptoms, treatment or advice.\n"
-            "- 'Doctor': blank lines for the doctor's name, MCR number, signature and clinic stamp."
+            "- 'Doctor': the lines 'Doctor:', 'MCR No.:', 'Signature:' and 'Clinic Stamp:', left empty."
         ),
         required_headings=["Patient Details", "Certification", "Doctor"],
         ready_when="the patient's name and the unfit-for-duty dates. A diagnosis is NOT needed and must not be asked for.",

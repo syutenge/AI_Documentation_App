@@ -25,7 +25,8 @@ from subsystems.s3_ai.retrieval import Example
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s5_records import repositories as repo
 from subsystems.s2_gateway import app_settings
-from subsystems.s4_documents.catalog import LOCAL_NAMES, TEMPLATES, with_names
+from subsystems.s2_gateway import templates
+from subsystems.s4_documents.catalog import with_names
 from subsystems.s5_records.database import init_db
 from subsystems.s5_records.privacy import mask_nric
 
@@ -86,15 +87,20 @@ def system_status() -> SystemStatus:
     )
 
 
-def document_specs(organisation: str | None = None, clinic: str | None = None) -> dict[str, DocumentSpec]:
-    """Convert the template catalog (S4) into the form the AI subsystem (S3) understands, with the current names."""
+def document_specs(organisation: str | None = None, clinic: str | None = None,
+                   keep: str | None = None) -> dict[str, DocumentSpec]:
+    """Convert the templates into the form the AI subsystem (S3) understands, with the current names.
+
+    Only switched-on templates are offered, plus `keep`: the type of the open document, so a document whose
+    template an admin has since switched off can still be revised as what it is.
+    """
     if organisation is None or clinic is None:
         current = app_settings.current()
         organisation, clinic = organisation or current.organisation_name, clinic or current.clinic_name
     return {
         t.id: DocumentSpec(t.id, t.name, t.description, with_names(t.instructions, organisation, clinic),
-                           t.required_headings, t.required_patterns, t.ready_when, LOCAL_NAMES.get(t.id, {}))
-        for t in TEMPLATES
+                           t.required_headings, t.required_patterns, t.ready_when, templates.local_names(t.id))
+        for t in templates.active_templates() + ([templates.get(keep)] if keep and not templates.is_active(keep) else [])
     }
 
 
@@ -124,7 +130,7 @@ async def generate(
         return
     request = GenerationRequest(
         user_message=mask_nric(user_message.strip()),
-        specs=document_specs(),
+        specs=document_specs(keep=current_template_id),
         organisation=app_settings.current().organisation_name,
         history=_mask_history(history or []),
         current_document=mask_nric(current_document),
@@ -167,12 +173,15 @@ def example_pool(user: CurrentUser | None) -> list[Example]:
     """Finalized documents this user's drafts may follow (RAG): their own and shared ones, never excluded ones.
 
     Read-only: retrieval only reads the latest finalized version of each document and never changes it.
-    Empty when an admin has switched examples off in Settings.
+    Finalized documents are left out when an admin has switched examples off in Settings; samples attached
+    to templates are always included, because the admin added them to show the layout.
     """
+    # Samples an admin attached to a template always guide its layout (they are not finalized records).
+    samples = [Example(0, f"{s.name} sample", s.template_id, "English", 1, s.text) for s in templates.layout_samples()]
     if user is None or not app_settings.current().use_examples:
-        return []
+        return samples
     return [Example(r.document_id, r.title, r.template_id, r.language, r.version_no, mask_nric(r.content_md))
-            for r in repo.example_candidates(user.id)]
+            for r in repo.example_candidates(user.id)] + samples
 
 
 def _masked_result(result: ResultEvent) -> ResultEvent:
@@ -192,7 +201,7 @@ async def review(
     requests = [m["content"] for m in (history or []) if m["role"] == "user"]
     request = GenerationRequest(
         user_message=mask_nric("\n".join(requests)[-REVIEW_REQUEST_CHARS:] or "(no request: the user wrote this document themselves)"),
-        specs=document_specs(),
+        specs=document_specs(keep=template_id),
         organisation=app_settings.current().organisation_name,
         current_document=mask_nric(current_document),
         current_template_id=template_id,

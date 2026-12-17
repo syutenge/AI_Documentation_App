@@ -8,6 +8,7 @@ from subsystems.s1_presentation.components.preview import PREVIEW_CSS, show_prev
 from subsystems.s1_presentation.session import current_user, log_out, seconds_left, touch
 from subsystems.s2_gateway import admin as admin_service
 from subsystems.s2_gateway import app_settings
+from subsystems.s2_gateway import templates as template_service
 from subsystems.s2_gateway.auth import (
     ROLE_ADMIN,
     ROLE_USER,
@@ -36,7 +37,7 @@ class AdminPage:
 
     # ------------------------------------------------------------------ layout
     def build(self) -> None:
-        """Create the header and the six tabs."""
+        """Create the header and the seven tabs."""
         ui.add_css(PREVIEW_CSS)
         with ui.header().classes("items-center bg-slate-800"):
             ui.label("Grimoire").classes("text-xl font-bold")
@@ -52,6 +53,7 @@ class AdminPage:
             documents_tab = ui.tab("Documents", icon="folder")
             users_tab = ui.tab("Users", icon="group")
             activity_tab = ui.tab("Activity", icon="history")
+            templates_tab = ui.tab("Templates", icon="article")
             backups_tab = ui.tab("Backups", icon="backup")
             settings_tab = ui.tab("Settings", icon="settings")
         with ui.tab_panels(tabs, value=dashboard_tab).classes("w-full"):
@@ -66,6 +68,8 @@ class AdminPage:
                 with ui.row().classes("gap-2"):
                     ui.button("Refresh", icon="refresh", on_click=self.refresh_activity).props("flat dense")
                     ui.button("Export to Excel", icon="table_view", on_click=self.export_activity).props("outline dense")
+            with ui.tab_panel(templates_tab):
+                self._build_templates()
             with ui.tab_panel(backups_tab):
                 self._build_backups()
             with ui.tab_panel(settings_tab):
@@ -382,6 +386,185 @@ class AdminPage:
                 rows=[r.__dict__ for r in rows],
                 pagination=20,
             ).classes("w-full").props("dense flat bordered")
+
+    # ------------------------------------------------------------------ templates
+    def _build_templates(self) -> None:
+        """The list of document types, with a form to add or edit custom ones."""
+        with ui.row().classes("w-full items-center"):
+            ui.label("Templates").classes("text-lg font-semibold")
+            ui.space()
+            ui.button("Create from a sample", icon="upload_file", on_click=self.sample_dialog).props("outline")
+            ui.button("New template", icon="add", on_click=lambda: self.template_form(None)).props("unelevated")
+        ui.label("Document types users and the AI can choose from. Built-in types are part of the app and can be "
+                 "switched off; types you create here can also be edited. Templates are never deleted, because "
+                 "finalized documents refer to them: switch one off to hide it.").classes("text-sm text-gray-500")
+        self.templates_box = ui.column().classes("w-full gap-1")
+        self.refresh_templates()
+
+    def refresh_templates(self) -> None:
+        """Redraw the template list, grouped by category."""
+        self.templates_box.clear()
+        rows = sorted(template_service.admin_list(self.admin), key=lambda r: (r.template.category, r.template.name))
+        with self.templates_box:
+            category = None
+            for row in rows:
+                if row.template.category != category:
+                    category = row.template.category
+                    ui.label(category).classes("text-sm font-semibold text-gray-600 mt-3")
+                with ui.row().classes("w-full items-center gap-3 border rounded px-3 py-1"):
+                    ui.switch(value=row.active, on_change=lambda e, r=row: self.switch_template(r, e.value))\
+                        .tooltip("On: users and the AI can choose it")
+                    with ui.column().classes("gap-0 grow"):
+                        ui.label(row.template.name).classes("font-medium")
+                        ui.label(row.template.description).classes("text-xs text-gray-500")
+                    ui.badge("Built-in" if row.built_in else "Custom", color="grey-6" if row.built_in else "purple")
+                    if row.built_in:
+                        ui.button("View", icon="visibility", on_click=lambda r=row: self.view_template(r)).props("flat dense")
+                    else:
+                        ui.button("Edit", icon="edit", on_click=lambda r=row: self.template_form(r)).props("flat dense")
+
+    def switch_template(self, row: template_service.TemplateRow, active: bool) -> None:
+        """Switch a template on or off."""
+        touch()
+        try:
+            template_service.set_active(self.admin, row.template.id, active)
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            self.refresh_templates()  # Put the switch back.
+            return
+        ui.notify(f"'{row.template.name}' is now {'on' if active else 'off'}.", type="positive")
+
+    def view_template(self, row: template_service.TemplateRow) -> None:
+        """Show a built-in template's settings, read-only."""
+        t = row.template
+        with ui.dialog() as dialog, ui.card().classes("w-[720px] max-w-full"):
+            ui.label(t.name).classes("text-lg font-semibold")
+            ui.label(f"{t.category} · built-in (part of the app; create a custom template to make a variant)").classes("text-sm text-gray-500")
+            ui.label("Sections").classes("font-medium mt-2")
+            ui.label(", ".join(t.required_headings) or "None fixed").classes("text-sm")
+            ui.label("Writing instructions").classes("font-medium mt-2")
+            ui.label(t.instructions).classes("text-sm whitespace-pre-wrap")
+            if t.ready_when:
+                ui.label("Needs before drafting").classes("font-medium mt-2")
+                ui.label(t.ready_when).classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Copy as new template", icon="content_copy",
+                          on_click=lambda: (dialog.close(), self.template_form(row, copy=True))).props("flat")
+                ui.button("Close", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    def sample_dialog(self) -> None:
+        """Upload a Word, Excel or PDF sample; the AI proposes a template from it for the admin to check."""
+        touch()
+        with ui.dialog() as dialog, ui.card().classes("w-[560px] max-w-full"):
+            ui.label("Create a template from a sample").classes("text-lg font-semibold")
+            ui.label("Upload an example of the document (Word .docx, Excel .xlsx or a text-based PDF, up to 5 MB). "
+                     "Grimoire reads its sections and tables and the AI proposes a template, which you check before "
+                     "saving.").classes("text-sm")
+            ui.label("Use a blank or anonymised sample: the text is kept as a layout example for new drafts. "
+                     "NRIC numbers are masked automatically, but other personal details are not.").classes("text-sm text-orange-800")
+            status = ui.label("").classes("text-sm text-gray-600")
+            spinner = ui.spinner(size="lg")
+            spinner.set_visibility(False)
+
+            async def received(event) -> None:
+                """Read the sample and open the proposed template."""
+                touch()
+                upload.set_visibility(False)
+                spinner.set_visibility(True)
+                status.set_text("Reading the sample and drafting a template (about 20-40 seconds)...")
+                try:
+                    proposal = await template_service.propose_from_sample(
+                        self.admin, await event.file.read(), app_settings.current().organisation_name)
+                except GrimoireError as error:
+                    spinner.set_visibility(False)
+                    upload.set_visibility(True)
+                    upload.reset()
+                    status.set_text("")
+                    ui.notify(error.user_message, type="warning")
+                    return
+                dialog.close()
+                self.template_form(None, proposal=proposal)
+
+            upload = ui.upload(label="Choose a .docx, .xlsx or .pdf file", auto_upload=True,
+                               max_file_size=5 * 1024 * 1024, on_upload=received,
+                               on_rejected=lambda: ui.notify("The sample must be smaller than 5 MB.", type="warning"))\
+                .props("accept='.docx,.xlsx,.pdf' flat bordered").classes("w-full")
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    def template_form(self, row: template_service.TemplateRow | None, copy: bool = False,
+                      proposal: template_service.SampleProposal | None = None) -> None:
+        """Dialog to create a template (row None, copy=True, or proposed from a sample) or edit a custom one."""
+        editing = row is not None and not copy
+        t = row.template if row else None
+        p = proposal.form if proposal else None
+        existing_sample = template_service.sample_of(t.id) if editing else ""
+        with ui.dialog() as dialog, ui.card().classes("w-[760px] max-w-full"):
+            ui.label(f"Edit '{t.name}'" if editing else "New template").classes("text-lg font-semibold")
+            if editing:
+                ui.label("Changes apply to new drafts. Documents already finalized are not changed.").classes("text-sm text-gray-500")
+            if proposal:
+                ui.label(f"Proposed by the AI from your {proposal.kind} sample. Check every field before saving: "
+                         "the AI can misread a layout.").classes("text-sm text-purple-800")
+            with ui.row().classes("w-full gap-3 no-wrap"):
+                name = ui.input("Name", value=p.name if p else (t.name + " (copy)" if copy else t.name) if t else "",
+                                placeholder="e.g. Overtime Claim").props(f"outlined dense counter maxlength={template_service.MAX_NAME}").classes("grow")
+                start_category = p.category if p else (t.category if t else "General office")
+                category = ui.select(sorted(set(template_service.categories()) | {start_category}), label="Category", value=start_category,
+                                     new_value_mode="add-unique", with_input=True).props("outlined dense").classes("w-56")
+            description = ui.input("What it is for (helps the AI pick it)", value=p.description if p else (t.description if t else ""),
+                                   placeholder="e.g. An employee's claim for overtime hours worked.")\
+                .props(f"outlined dense counter maxlength={template_service.MAX_DESCRIPTION}").classes("w-full")
+            headings = ui.textarea("Section headings, one per line (code checks each is present)",
+                                   value=p.headings if p else ("\n".join(t.required_headings) if t else ""),
+                                   placeholder="Employee Details\nOvertime Hours\nApproval").props("outlined dense autogrow").classes("w-full")
+            instructions = ui.textarea("Writing instructions for the AI", value=p.instructions if p else (t.instructions if t else ""),
+                                       placeholder="Write an overtime claim addressed to the employee's manager.\n"
+                                                   "- 'Overtime Hours': a table with date, start time, end time, hours and reason.\n"
+                                                   "- Do not add up hours yourself; write [TO BE CONFIRMED: total hours] if not given.")\
+                .props(f"outlined dense autogrow counter maxlength={template_service.MAX_INSTRUCTIONS}").classes("w-full")
+            ready = ui.input("Needs before drafting (optional: the only facts the AI asks for)", value=p.ready_when if p else (t.ready_when if t else ""),
+                             placeholder="e.g. the dates and hours worked.").props("outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-3 no-wrap"):
+                zh = ui.input("Title in Chinese (optional)", value=p.name_chinese if p else (row.name_chinese if row else ""),
+                              placeholder="e.g. 加班申请").props("outlined dense").classes("grow")
+                ms = ui.input("Title in Malay (optional)", value=p.name_malay if p else (row.name_malay if row else ""),
+                              placeholder="e.g. Tuntutan Kerja Lebih Masa").props("outlined dense").classes("grow")
+            sample_text = p.sample_text if p else existing_sample
+            use_sample = None
+            if sample_text:
+                use_sample = ui.checkbox("Use the sample as the layout example for new drafts (layout only, never its facts)",
+                                         value=True)
+                with ui.expansion(f"What Grimoire read from the sample ({len(sample_text):,} characters"
+                                  + (", cut short" if proposal and proposal.truncated else "") + ")").classes("w-full border rounded"):
+                    ui.label(sample_text[:4000] + ("\n..." if len(sample_text) > 4000 else "")).classes("text-xs whitespace-pre-wrap font-mono")
+            ui.label("Tips: name each section in quotes in the instructions, say what to do when a fact is missing "
+                     "([TO BE CONFIRMED: ...]), never ask the AI to calculate, and keep to 4-6 short rules.").classes("text-xs text-gray-500")
+
+            def save() -> None:
+                """Check and save the template."""
+                touch()
+                form = template_service.TemplateForm(name.value, category.value or "", description.value, instructions.value,
+                                                     headings.value, ready.value, zh.value, ms.value,
+                                                     sample_text if use_sample is not None and use_sample.value else "")
+                try:
+                    if editing:
+                        saved = template_service.update(self.admin, t.id, form)
+                    else:
+                        saved = template_service.create(self.admin, form)
+                except GrimoireError as error:
+                    ui.notify(error.user_message, type="warning")
+                    return
+                dialog.close()
+                ui.notify(f"Saved '{saved.name}'. It is available in the Templates menu now.", type="positive")
+                self.refresh_templates()
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Save template", icon="save", on_click=save).props("unelevated")
+        dialog.open()
 
     # ------------------------------------------------------------------ settings
     def _build_settings(self) -> None:

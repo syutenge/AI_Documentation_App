@@ -402,3 +402,30 @@ def test_prompt_gives_the_local_document_name():
     request = GenerationRequest("leave 24 to 26 dec", specs, "Org", language="Chinese (Simplified)")
     prompt = build_draft_messages(request, specs["leave_request"])[-1]["content"]
     assert '"Leave Request" (in Chinese (Simplified): "请假申请"' in prompt
+
+
+# ---------------------------------------------------------------------------
+# Found while testing custom templates: "last Saturday" is in the past
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("text, expected", [
+    ("claim last saturday 9am to 1pm and sunday 10am", {(12, 12), (12, 13)}),
+    ("last sat, sun", {(12, 12), (12, 13)}),
+    ("上周六加班", {(12, 12)}),
+    ("sabtu lepas", {(12, 12)}),
+    ("yesterday", {(12, 16)}),
+    ("meeting on saturday", {(12, 19), (12, 26)}),
+    ("last friday. meeting on monday", {(12, 11), (12, 21), (12, 28)}),
+])
+def test_past_weekdays(text, expected):
+    """'Last Saturday' on Thursday 17 December 2026 is 12 December, not the coming Saturday."""
+    from datetime import date
+    from subsystems.s3_ai.dates import relative_dates
+    assert {(d.month, d.day) for d in relative_dates(text, date(2026, 12, 17))} == expected
+
+
+def test_past_weekdays_are_spelled_out_for_the_model():
+    """The calendar only lists coming days, so past references are written out in the request."""
+    from datetime import date
+    from subsystems.s3_ai.loop import dates_note
+    note = dates_note("I worked last saturday and sunday", date(2026, 12, 17))
+    assert "'last saturday' means Saturday 12 December 2026" in note and "Sunday 13 December 2026" in note

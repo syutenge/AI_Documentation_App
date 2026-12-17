@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.errors import AuthError, ExportError, NotFoundError
-from subsystems.s4_documents.catalog import get_template
+from subsystems.s2_gateway import templates
 from subsystems.s4_documents.convert import markdown_to_html
 from subsystems.s4_documents.export import download_name, sha256_of
 from subsystems.s5_records import repositories as repo
@@ -34,6 +34,7 @@ class LibraryRow:
     version_count: int
     latest: str
     example_status: str = ""  # "shared", "excluded" or "" (used only for its author's drafts).
+    template_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,10 +92,11 @@ def rows(search: str = "", template_id: str = "", company: str = "", author_id: 
         doc, created = item.document, local(item.document.created_at)
         result.append(LibraryRow(
             id=doc.id, title=doc.title, company=doc.company, topic=doc.topic,
-            template_name=get_template(doc.template_id).name, language=doc.language, author=item.author,
+            template_name=templates.get(doc.template_id).name, language=doc.language, author=item.author,
             created=f"{created:%d %b %Y %H:%M}", month=f"{created:%B %Y}",
             version_count=item.version_count, latest=f"{local(item.latest_version_at):%d %b %Y %H:%M}",
             example_status=statuses.get(doc.id, ""),
+            template_id=doc.template_id,
         ))
     return result
 

@@ -15,7 +15,7 @@ from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser, require_admin
 from subsystems.s2_gateway.library import FileInfo, LibraryRow, VersionInfo, group_by_month  # noqa: F401 (used by the page)
 from subsystems.s2_gateway.orchestrator import SUPPORTED_LANGUAGES
-from subsystems.s4_documents.catalog import TEMPLATES, get_template
+from subsystems.s2_gateway import templates
 from subsystems.s4_documents.spreadsheet import table_to_xlsx
 from subsystems.s5_records import repositories as repo
 from subsystems.s5_records.backup import create_backup, list_backups
@@ -48,6 +48,11 @@ ACTION_LABELS = {
     "activity_exported": "Exported the activity log to Excel",
     "backup_created": "Created a backup",
     "settings_changed": "Changed settings",
+    "template_created": "Created a template",
+    "template_sample_read": "Read a sample document for a new template",
+    "template_changed": "Changed a template",
+    "template_switched_on": "Switched a template on",
+    "template_switched_off": "Switched a template off",
     "logo_changed": "Changed the logo",
     "example_status_changed": "Changed whether a document is used as an example",
     "api_token_issued": "Logged in to the API",
@@ -95,7 +100,7 @@ def filter_options(admin: CurrentUser) -> FilterOptions:
     """Return the values the library's filters can choose from."""
     require_admin(admin)
     return FilterOptions(
-        templates={t.id: t.name for t in TEMPLATES},
+        templates={r.template.id: r.template.name for r in templates.admin_list(admin)},
         companies=repo.distinct_companies(),
         authors=lib.usernames(),
         languages=list(SUPPORTED_LANGUAGES),
@@ -196,7 +201,7 @@ def dashboard(admin: CurrentUser, today: datetime | None = None) -> Dashboard:
         active_users=sum(1 for u in repo.list_users() if u.is_active),
         this_month=per_month[(today.year, today.month)],
         per_month=[(f"{datetime(y, m, 1):%b %Y}", per_month[(y, m)]) for y, m in months],
-        by_type=_ranked(Counter(get_template(f.template_id).name for f in facts)),
+        by_type=_ranked(Counter(templates.get(f.template_id).name for f in facts)),
         by_author=_ranked(Counter(names.get(f.user_id, "unknown") for f in facts)),
         by_language=_ranked(Counter(f.language for f in facts)),
     )
