@@ -90,10 +90,14 @@ def record_login(user_id: int) -> None:
 # ---------------------------------------------------------------------------
 # Chats and messages
 # ---------------------------------------------------------------------------
-def create_chat(user_id: int, language: str = "English") -> Chat:
-    """Start a new, empty chat for a user."""
+def create_chat(user_id: int, language: str = "English", title: str | None = None,
+                template_id: str | None = None, continues_document_id: int | None = None) -> Chat:
+    """Start a new chat for a user (optionally continuing a finalized document)."""
     with get_session() as session:
-        chat = Chat(user_id=user_id, language=language)
+        chat = Chat(user_id=user_id, language=language, template_id=template_id,
+                    continues_document_id=continues_document_id)
+        if title:
+            chat.title = title
         session.add(chat)
         session.flush()
         session.refresh(chat)
@@ -156,12 +160,16 @@ def list_messages(chat_id: int) -> list[Message]:
         return list(session.exec(select(Message).where(Message.chat_id == chat_id).order_by(Message.id)))
 
 
-def latest_ai_document(chat_id: int) -> str | None:
-    """Return the most recent document the AI produced in this chat, if any."""
+def latest_ai_document(chat_id: int, roles: tuple[str, ...] = ("assistant", "note")) -> str | None:
+    """Return the most recent document stored with a message of these roles in this chat, if any.
+
+    "assistant" messages hold the AI's drafts; "note" messages can hold a finalized version the user
+    started a new version from.
+    """
     with get_session() as session:
         return session.exec(
             select(Message.document_md)
-            .where(Message.chat_id == chat_id, Message.document_md.is_not(None))
+            .where(Message.chat_id == chat_id, Message.document_md.is_not(None), col(Message.role).in_(roles))
             .order_by(Message.id.desc())
         ).first()
 
@@ -298,6 +306,29 @@ def list_documents(filters: DocumentFilters, limit: int = 500) -> list[DocumentL
     query = query.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit)
     with get_session() as session:
         return [DocumentListing(doc, author, count, latest) for doc, author, count, latest in session.exec(query)]
+
+
+@dataclass(frozen=True)
+class DocumentFact:
+    """The few details of a finalized document the dashboard counts."""
+
+    created_at: datetime
+    template_id: str
+    user_id: int
+    language: str
+
+
+def document_facts() -> list[DocumentFact]:
+    """Return when, what type, by whom and in which language every finalized document was made."""
+    with get_session() as session:
+        rows = session.exec(select(Document.created_at, Document.template_id, Document.user_id, Document.language))
+        return [DocumentFact(*row) for row in rows]
+
+
+def count_versions() -> int:
+    """Return how many finalized versions exist in total."""
+    with get_session() as session:
+        return session.exec(select(func.count(DocumentVersion.id))).one()
 
 
 def distinct_companies() -> list[str]:

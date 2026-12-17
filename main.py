@@ -5,7 +5,7 @@ import secrets
 from nicegui import ui
 
 from core.config import settings
-from subsystems.s1_presentation.pages import admin, login, password, status, workspace
+from subsystems.s1_presentation.pages import admin, login, my_documents, password, status, workspace
 from subsystems.s2_gateway.orchestrator import startup
 from subsystems.s5_records.privacy import install_log_masking
 
@@ -46,6 +46,7 @@ login.register()
 workspace.register()
 admin.register()
 password.register()
+my_documents.register()
 status.register()
 
 if __name__ in {"__main__", "__mp_main__"}:

@@ -44,6 +44,8 @@ class Chat(SQLModel, table=True):
     language: str = Field(default="English")
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+    # Set when the chat was opened from "My documents" to make a new version of a finalized document.
+    continues_document_id: int | None = None
 
 
 class Message(SQLModel, table=True):

@@ -66,6 +66,7 @@ ADDED_COLUMNS = [
     ("messages", "document_md", "TEXT"),
     ("users", "session_version", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "must_change_password", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("chats", "continues_document_id", "INTEGER"),
 ]
 
 

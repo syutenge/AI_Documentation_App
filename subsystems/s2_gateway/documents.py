@@ -99,6 +99,11 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
     placeholders = find_placeholders(document_md)
 
     previous = repo.documents_for_chat(chat_id)
+    chat = repo.get_chat(chat_id, user.id)
+    if not previous and chat.continues_document_id:  # Opened from "My documents" to make a new version.
+        continued = repo.get_document(chat.continues_document_id)
+        if continued is not None and continued.user_id == user.id:
+            previous = [continued]
     if previous:
         existing = previous[-1]
         return FinalizeDraft(

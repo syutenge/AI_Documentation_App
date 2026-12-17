@@ -1,9 +1,10 @@
-"""Admin page: finalized-document library, user accounts, activity log and backups (admins only)."""
+"""Admin page: dashboard, finalized-document library, user accounts, activity log and backups (admins only)."""
 
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
 from core.errors import GrimoireError
+from subsystems.s1_presentation.components.preview import PREVIEW_CSS, show_preview
 from subsystems.s1_presentation.session import current_user, log_out, seconds_left, touch
 from subsystems.s2_gateway import admin as admin_service
 from subsystems.s2_gateway.auth import (
@@ -17,17 +18,11 @@ from subsystems.s2_gateway.auth import (
 )
 
 TIMEOUT_CHECK_SECONDS = 30
-# Document styling for the read-only preview (matches the workspace editor).
-PREVIEW_CSS = """
-    .doc-preview h1 { font-size: 1.6rem; font-weight: 700; margin: 8px 0; line-height: 1.3; }
-    .doc-preview h2 { font-size: 1.2rem; font-weight: 600; margin: 12px 0 4px; }
-    .doc-preview h3 { font-size: 1.05rem; font-weight: 600; margin: 10px 0 4px; }
-    .doc-preview p { margin: 6px 0; }
-    .doc-preview ul, .doc-preview ol { margin: 6px 0 6px 24px; }
-    .doc-preview ul { list-style: disc; } .doc-preview ol { list-style: decimal; }
-    .doc-preview table { border-collapse: collapse; margin: 8px 0; }
-    .doc-preview th, .doc-preview td { border: 1px solid #ccc; padding: 4px 8px; }
-"""
+# Dashboard chart colours: one series per chart, so one hue (no legend needed); recessive grid and axes.
+CHART_BAR = "#2370cd"
+CHART_GRID = "#e7e7e7"
+CHART_AXIS = "#c2c2c2"
+CHART_INK = "#666666"
 ANY = ""  # Value of the "any" choice in the filter drop-downs.
 
 
@@ -40,7 +35,7 @@ class AdminPage:
 
     # ------------------------------------------------------------------ layout
     def build(self) -> None:
-        """Create the header and the four tabs."""
+        """Create the header and the five tabs."""
         ui.add_css(PREVIEW_CSS)
         with ui.header().classes("items-center bg-slate-800"):
             ui.label("Grimoire").classes("text-xl font-bold")
@@ -52,21 +47,27 @@ class AdminPage:
             ui.button("Log out", on_click=self.logout).props("flat color=white dense")
 
         with ui.tabs().classes("w-full") as tabs:
+            dashboard_tab = ui.tab("Dashboard", icon="insights")
             documents_tab = ui.tab("Documents", icon="folder")
             users_tab = ui.tab("Users", icon="group")
             activity_tab = ui.tab("Activity", icon="history")
             backups_tab = ui.tab("Backups", icon="backup")
-        with ui.tab_panels(tabs, value=documents_tab).classes("w-full"):
+        with ui.tab_panels(tabs, value=dashboard_tab).classes("w-full"):
+            with ui.tab_panel(dashboard_tab):
+                self.dashboard_box = ui.column().classes("w-full gap-4")
             with ui.tab_panel(documents_tab):
                 self._build_documents()
             with ui.tab_panel(users_tab):
                 self._build_users()
             with ui.tab_panel(activity_tab):
                 self.activity_box = ui.column().classes("w-full")
-                ui.button("Refresh", icon="refresh", on_click=self.refresh_activity).props("flat dense")
+                with ui.row().classes("gap-2"):
+                    ui.button("Refresh", icon="refresh", on_click=self.refresh_activity).props("flat dense")
+                    ui.button("Export to Excel", icon="table_view", on_click=self.export_activity).props("outline dense")
             with ui.tab_panel(backups_tab):
                 self._build_backups()
-        tabs.on_value_change(lambda e: self.refresh_activity() if e.value == "Activity" else None)
+        tabs.on_value_change(self._tab_changed)
+        self.refresh_dashboard()
         ui.timer(TIMEOUT_CHECK_SECONDS, self.check_timeout)
 
     # ------------------------------------------------------------------ documents
@@ -85,6 +86,9 @@ class AdminPage:
             self.f_from = ui.input("From").props("outlined dense type=date stack-label").classes("w-40")
             self.f_to = ui.input("To").props("outlined dense type=date stack-label").classes("w-40")
             ui.button("Clear", on_click=self.clear_filters).props("flat dense")
+            ui.space()
+            ui.button("Export to Excel", icon="table_view", on_click=self.export_documents).props("outline dense")\
+                .tooltip("Download this list (with the current filters) as an Excel file")
         for control in (self.f_type, self.f_company, self.f_author, self.f_language, self.f_from, self.f_to):
             control.on_value_change(self.refresh_documents)
         self.f_search.on("keydown.enter", self.refresh_documents)
@@ -101,15 +105,30 @@ class AdminPage:
             control.set_value(value)
         self.refresh_documents()
 
+    def _filters(self) -> dict:
+        """The current filter values, as the service expects them."""
+        return {
+            "search": self.f_search.value or "", "template_id": self.f_type.value or "",
+            "company": self.f_company.value or "", "author_id": int(self.f_author.value) if self.f_author.value else None,
+            "language": self.f_language.value or "", "date_from": self.f_from.value or None,
+            "date_to": self.f_to.value or None,
+        }
+
+    async def export_documents(self) -> None:
+        """Download the filtered library as an Excel file."""
+        touch()
+        try:
+            data, name = await run.io_bound(admin_service.library_xlsx, self.admin, **self._filters())
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            return
+        ui.download(data, name)
+
     def refresh_documents(self) -> None:
         """Run the library query with the current filters and redraw the list."""
         touch()
         try:
-            rows = admin_service.library(
-                self.admin, search=self.f_search.value or "", template_id=self.f_type.value or "",
-                company=self.f_company.value or "", author_id=int(self.f_author.value) if self.f_author.value else None,
-                language=self.f_language.value or "", date_from=self.f_from.value or None, date_to=self.f_to.value or None,
-            )
+            rows = admin_service.library(self.admin, **self._filters())
         except GrimoireError as error:
             ui.notify(error.user_message, type="warning")
             return
@@ -159,12 +178,7 @@ class AdminPage:
         except GrimoireError as error:
             ui.notify(error.user_message, type="negative")
             return
-        with ui.dialog() as dialog, ui.card().classes("w-[800px] max-w-full"):
-            ui.label(f"Version {version.version_no} (read only)").classes("text-sm text-gray-500")
-            with ui.scroll_area().classes("h-[60vh] w-full border rounded p-4 bg-white"):
-                ui.html(html, sanitize=False).classes("doc-preview")  # Already sanitised by the converter.
-            ui.button("Close", on_click=dialog.close).props("flat")
-        dialog.open()
+        show_preview(f"Version {version.version_no} (read only)", html)
 
     async def download(self, file_id: int) -> None:
         """Check the file's fingerprint, then send it to the browser."""
@@ -259,7 +273,80 @@ class AdminPage:
                 ui.button("Save", on_click=save).props("unelevated")
         dialog.open()
 
+    # ------------------------------------------------------------------ dashboard
+    def _tab_changed(self, event) -> None:
+        """Load a tab's data when it is opened, so it is always current."""
+        if event.value == "Activity":
+            self.refresh_activity()
+        elif event.value == "Dashboard":
+            self.refresh_dashboard()
+
+    def refresh_dashboard(self) -> None:
+        """Show totals, documents per month, and the most used types, authors and languages."""
+        touch()
+        data = admin_service.dashboard(self.admin)
+        self.dashboard_box.clear()
+        with self.dashboard_box:
+            ui.label("Dashboard").classes("text-lg font-semibold")
+            ui.label("Counts of finalized documents. Chats are private and are not counted.").classes("text-sm text-gray-500")
+            with ui.row().classes("w-full gap-3"):
+                for label, value in (("Documents", data.total_documents), ("Versions", data.total_versions),
+                                     ("Finalized this month", data.this_month), ("Active users", data.active_users)):
+                    with ui.card().classes("min-w-40 gap-0").props("flat bordered"):
+                        ui.label(label).classes("text-sm text-gray-500")
+                        ui.label(f"{value:,}").classes("text-3xl font-semibold")
+            if not data.total_documents:
+                ui.label("No documents have been finalized yet. Charts appear here once there are some.").classes("text-gray-500")
+                return
+            with ui.card().classes("w-full").props("flat bordered"):
+                ui.label("Documents finalized per month (last 12 months)").classes("font-medium")
+                self._bar_chart(data.per_month, vertical=True)
+            with ui.row().classes("w-full gap-3 no-wrap"):
+                for title, items in (("By type", data.by_type), ("By author", data.by_author), ("By language", data.by_language)):
+                    with ui.card().classes("grow basis-0 min-w-0").props("flat bordered"):
+                        ui.label(title).classes("font-medium")
+                        self._bar_chart(items, vertical=False)
+
+    @staticmethod
+    def _bar_chart(items: list[tuple[str, int]], vertical: bool) -> None:
+        """Draw one single-colour bar chart with a hover tooltip; horizontal bars also show their value."""
+        labels, values = [name for name, _ in items], [count for _, count in items]
+        category = {"type": "category", "data": labels, "axisTick": {"show": False},
+                    "axisLine": {"lineStyle": {"color": CHART_AXIS}}, "axisLabel": {"color": CHART_INK}}
+        value = {"type": "value", "minInterval": 1, "splitLine": {"lineStyle": {"color": CHART_GRID}},
+                 "axisLabel": {"color": CHART_INK}}
+        if vertical:  # Every month labelled, as "Dec" over "2026", so none are skipped.
+            category["axisLabel"] = {"color": CHART_INK, "interval": 0, ":formatter": "v => v.replace(' ', '\\n')"}
+        else:
+            category = {**category, "inverse": True}  # Most used at the top.
+            value = {**value, "splitLine": {"show": False}, "axisLabel": {"show": False}}
+        series = {
+            "type": "bar", "data": values, "barMaxWidth": 28,
+            "itemStyle": {"color": CHART_BAR, "borderRadius": [4, 4, 0, 0] if vertical else [0, 4, 4, 0]},
+            "emphasis": {"itemStyle": {"color": "#1757ac"}},
+        }
+        if not vertical:
+            series["label"] = {"show": True, "position": "right", "color": CHART_INK}
+        height = 256 if vertical else max(120, 34 * len(items) + 30)  # Room for every horizontal bar.
+        ui.echart({
+            "grid": {"left": 8, "right": 36, "top": 16, "bottom": 8, "containLabel": True},
+            "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+            "xAxis": category if vertical else value,
+            "yAxis": value if vertical else category,
+            "series": [series],
+        }).classes("w-full").style(f"height: {height}px")
+
     # ------------------------------------------------------------------ activity and backups
+    async def export_activity(self) -> None:
+        """Download the activity log as an Excel file."""
+        touch()
+        try:
+            data, name = await run.io_bound(admin_service.activity_xlsx, self.admin)
+        except GrimoireError as error:
+            ui.notify(error.user_message, type="warning")
+            return
+        ui.download(data, name)
+
     def refresh_activity(self) -> None:
         """Show the most recent audit log entries."""
         touch()

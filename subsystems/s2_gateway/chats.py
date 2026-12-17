@@ -90,9 +90,21 @@ def save_turn(user: CurrentUser, chat_id: int, user_message: str | None, assista
 
 
 def latest_document(user: CurrentUser, chat_id: int) -> str | None:
-    """Return the last document the AI wrote in this chat (used when no local draft exists)."""
+    """Return the chat's latest document: the AI's last draft, or the finalized version it started from."""
     _owned_chat(user, chat_id)
     return repo.latest_ai_document(chat_id)
+
+
+def latest_ai_draft(user: CurrentUser, chat_id: int) -> str | None:
+    """Return the last document the AI itself wrote in this chat (its lines are not the user's words)."""
+    _owned_chat(user, chat_id)
+    return repo.latest_ai_document(chat_id, roles=(ROLE_ASSISTANT_MESSAGE,))
+
+
+def approved_document(user: CurrentUser, chat_id: int) -> str | None:
+    """Return the finalized version this chat started from, if any: the user approved everything in it."""
+    _owned_chat(user, chat_id)
+    return repo.latest_ai_document(chat_id, roles=(ROLE_NOTE_MESSAGE,))
 
 
 def set_chat_language(user: CurrentUser, chat_id: int, language: str) -> None:

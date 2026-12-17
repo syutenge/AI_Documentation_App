@@ -28,6 +28,9 @@ Office staff spend hours turning meeting notes, emails and site observations int
 - **Export:** DOCX and PDF. Downloading finalizes the document and saves it permanently (append-only, versioned).
 - **Two roles:** `user` and `admin`. Admins manage accounts and see all finalized documents, but **cannot read chats**.
 - **Admin library:** finalized documents grouped by month, filtered by type, company, author, language, date and search; every version can be previewed and downloaded. Files are checked against their SHA-256 fingerprint before download, so a file changed on disk is refused.
+- **My documents:** every user can find, read and download their own finalized documents, and start a **new version** of one. The old version stays exactly as it was.
+- **Admin dashboard:** totals, documents finalized per month, and the most used types, authors and languages.
+- **Excel export:** the document list (with the current filters) and the activity log export to `.xlsx`. Cells are always saved as text, so Excel never runs a title as a formula.
 - **Activity log and backups:** an audit trail of logins, account changes, finalizations and downloads; one-click or scheduled backups of the database and exported files.
 - **Privacy:** runs 100% locally; NRIC numbers are masked automatically; the AI never performs arithmetic (code does).
 

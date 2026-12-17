@@ -81,6 +81,7 @@ class Workspace:
             ui.label("Grimoire").classes("text-xl font-bold")
             self.status_label = ui.label("").classes("text-sm text-red-200")
             ui.space()
+            ui.button("My documents", icon="folder_open", on_click=lambda: ui.navigate.to("/documents")).props("flat color=white dense")
             if self.user.is_admin:
                 ui.button("Admin", icon="admin_panel_settings", on_click=lambda: ui.navigate.to("/admin")).props("flat color=white dense")
             ui.button(icon="key", on_click=lambda: ui.navigate.to("/password")).props("flat color=white dense").tooltip("Change password")
@@ -142,13 +143,15 @@ class Workspace:
         self._refresh_buttons()
 
     # ------------------------------------------------------------------ startup
-    async def start(self) -> None:
-        """After the browser connects: show AI status, then open the latest chat (or a new one)."""
+    async def start(self, chat_id: int | None = None) -> None:
+        """After the browser connects: show AI status, then open the requested chat, the latest one, or a new one."""
         status = await run.io_bound(system_status)
         if not status.ai_ok:
             self.status_label.set_text(status.ai_message)
         my_chats = chats.list_my_chats(self.user)
-        if my_chats:
+        if chat_id is not None and any(c.id == chat_id for c in my_chats):
+            await self.open_chat(chat_id)
+        elif my_chats:
             await self.open_chat(my_chats[0].id)
         else:
             await self.new_chat()
@@ -396,7 +399,7 @@ class Workspace:
         """Fill the Finalize dialog: details to confirm, warnings, and the final-copy confirmation."""
         is_new_version = draft.existing_document_id is not None
         if is_new_version:
-            ui.label(f"This chat was finalized before. This copy will be saved as version {draft.next_version} of "
+            ui.label(f"This document was finalized before. This copy will be saved as version {draft.next_version} of "
                      f"\"{draft.title}\"; earlier versions are kept unchanged.").classes("text-sm text-blue-800")
         elif draft.suggestion_note:
             ui.label(draft.suggestion_note).classes("text-sm text-amber-800")
@@ -525,8 +528,10 @@ class Workspace:
         try:
             current_md = await run.io_bound(doc_editor.html_to_markdown, page_before)
             history = self._history_for(text, regenerate)
-            ai_document = chats.latest_document(self.user, self.chat_id) or ""
-            async for event in generate(text, history, current_md, self.template_id, self.language, ai_document):
+            ai_document = chats.latest_ai_draft(self.user, self.chat_id) or ""
+            approved = chats.approved_document(self.user, self.chat_id) or ""
+            async for event in generate(text, history, current_md, self.template_id, self.language, ai_document,
+                                        approved):
                 if isinstance(event, StepEvent):
                     self._style_chip(self.steps[event.step], event.state, event.detail)
                 elif isinstance(event, TokenEvent):
@@ -721,8 +726,8 @@ def register() -> None:
     """Register the workspace page at the site root."""
 
     @ui.page("/", title="Grimoire")
-    async def workspace_page() -> RedirectResponse | None:
-        """Show the workspace to logged-in users; send everyone else to the login page."""
+    async def workspace_page(chat: int | None = None) -> RedirectResponse | None:
+        """Show the workspace to logged-in users (?chat=ID opens that chat); send everyone else to the login page."""
         user = current_user()
         if user is None:
             return RedirectResponse("/login")
@@ -732,4 +737,4 @@ def register() -> None:
         workspace = Workspace(user)
         workspace.build()
         await ui.context.client.connected()
-        await workspace.start()
+        await workspace.start(chat)

@@ -96,6 +96,7 @@ async def generate(
     current_template_id: str | None = None,
     language: str = "English",
     ai_document: str = "",
+    approved_document: str = "",
 ) -> AsyncIterator[GatewayEvent]:
     """Run one chat turn through the AI loop, masking NRICs and turning failures into ErrorEvents."""
     if not user_message.strip():
@@ -114,7 +115,9 @@ async def generate(
         current_template_id=current_template_id,
         language=language if language in SUPPORTED_LANGUAGES else "English",
         context_tokens=settings.ollama_num_ctx,
-        user_texts=[mask_nric(m["content"]) for m in (history or []) if m["role"] == "user"],
+        # Facts the user gave or approved: their messages, plus a finalized version they started from.
+        user_texts=[mask_nric(m["content"]) for m in (history or []) if m["role"] == "user"]
+        + ([mask_nric(approved_document)] if approved_document else []),
         ai_document=mask_nric(ai_document),
     )
     try:

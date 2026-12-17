@@ -1,22 +1,22 @@
-"""Admin services: the finalized-document library, file downloads, activity log and backups.
+"""Admin services: the finalized-document library, dashboard, downloads, Excel exports, activity log and backups.
 
 Every function checks that the caller is an active admin. Admins see finalized documents only;
 chats stay private to their owners (there is deliberately no function here that reads chats).
 """
 
 import logging
-from collections import OrderedDict
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import datetime
 
 from core.config import settings
 from core.errors import AuthError, ExportError
+from subsystems.s2_gateway import library as lib
 from subsystems.s2_gateway.auth import CurrentUser, require_admin
+from subsystems.s2_gateway.library import FileInfo, LibraryRow, VersionInfo, group_by_month  # noqa: F401 (used by the page)
 from subsystems.s2_gateway.orchestrator import SUPPORTED_LANGUAGES
 from subsystems.s4_documents.catalog import TEMPLATES, get_template
-from subsystems.s4_documents.convert import markdown_to_html
-from subsystems.s4_documents.export import download_name, sha256_of
+from subsystems.s4_documents.spreadsheet import table_to_xlsx
 from subsystems.s5_records import repositories as repo
 from subsystems.s5_records.backup import create_backup, list_backups
 from subsystems.s5_records.database import current_database_path
@@ -24,7 +24,9 @@ from subsystems.s5_records.database import current_database_path
 logger = logging.getLogger("grimoire.admin")
 
 ACTIVITY_LIMIT = 200
-DATE_FORMAT = "%Y-%m-%d"
+ACTIVITY_EXPORT_LIMIT = 5000
+DASHBOARD_MONTHS = 12
+DASHBOARD_TOP = 8  # Longest list of types or authors shown; the rest are added up as "Others".
 
 # Plain-language labels for audit log actions.
 ACTION_LABELS = {
@@ -39,48 +41,15 @@ ACTION_LABELS = {
     "password_reset_cli": "Password reset from the command line",
     "chat_deleted": "Deleted a chat",
     "document_finalized": "Finalized a document",
+    "new_version_started": "Started a new version of a document",
     "file_downloaded": "Downloaded a file",
     "file_integrity_failed": "File failed its integrity check",
+    "library_exported": "Exported a document list to Excel",
+    "activity_exported": "Exported the activity log to Excel",
     "backup_created": "Created a backup",
     "admin_created_from_env": "First admin created from .env",
     "logout": "Logged out",
 }
-
-
-@dataclass(frozen=True)
-class LibraryRow:
-    """One finalized document in the library."""
-
-    id: int
-    title: str
-    company: str
-    topic: str
-    template_name: str
-    language: str
-    author: str
-    created: str
-    month: str  # e.g. "December 2026", used for grouping.
-    version_count: int
-    latest: str
-
-
-@dataclass(frozen=True)
-class FileInfo:
-    """A downloadable file of one version."""
-
-    id: int
-    format: str
-
-
-@dataclass(frozen=True)
-class VersionInfo:
-    """One version of a document, with its files."""
-
-    id: int
-    version_no: int
-    created: str
-    author: str
-    files: list[FileInfo]
 
 
 @dataclass(frozen=True)
@@ -103,24 +72,18 @@ class ActivityRow:
     detail: str
 
 
-def _local(moment: datetime) -> datetime:
-    """Convert a stored (UTC) time to the computer's local time."""
-    return moment.astimezone()
+@dataclass(frozen=True)
+class Dashboard:
+    """Totals and counts for the admin dashboard."""
 
-
-def _parse_day(text: str | None) -> datetime | None:
-    """Turn 'YYYY-MM-DD' from the date picker into the start of that day in local time."""
-    if not text:
-        return None
-    try:
-        return datetime.strptime(text.strip(), DATE_FORMAT).astimezone()
-    except ValueError as error:
-        raise AuthError(f"'{text}' is not a valid date (use YYYY-MM-DD).") from error
-
-
-def _usernames() -> dict[int, str]:
-    """Map every user id to its username."""
-    return {u.id: u.username for u in repo.list_users()}
+    total_documents: int
+    total_versions: int
+    active_users: int
+    this_month: int
+    per_month: list[tuple[str, int]]  # Oldest first, e.g. ("Dec 2026", 4); always DASHBOARD_MONTHS entries.
+    by_type: list[tuple[str, int]]  # Most used first.
+    by_author: list[tuple[str, int]]
+    by_language: list[tuple[str, int]]
 
 
 def filter_options(admin: CurrentUser) -> FilterOptions:
@@ -129,48 +92,28 @@ def filter_options(admin: CurrentUser) -> FilterOptions:
     return FilterOptions(
         templates={t.id: t.name for t in TEMPLATES},
         companies=repo.distinct_companies(),
-        authors=_usernames(),
+        authors=lib.usernames(),
         languages=list(SUPPORTED_LANGUAGES),
     )
 
 
-def library(
-    admin: CurrentUser,
-    search: str = "",
-    template_id: str = "",
-    company: str = "",
-    author_id: int | None = None,
-    language: str = "",
-    date_from: str | None = None,
-    date_to: str | None = None,
-) -> list[LibraryRow]:
-    """Return finalized documents matching the filters, newest first. date_to is inclusive."""
+def library(admin: CurrentUser, search: str = "", template_id: str = "", company: str = "",
+            author_id: int | None = None, language: str = "", date_from: str | None = None,
+            date_to: str | None = None) -> list[LibraryRow]:
+    """Return finalized documents of every user matching the filters, newest first. date_to is inclusive."""
     require_admin(admin)
-    start, end = _parse_day(date_from), _parse_day(date_to)
-    if start and end and end < start:
-        raise AuthError("The 'to' date is before the 'from' date.")
-    filters = repo.DocumentFilters(
-        search=search or "", template_id=template_id or "", company=company or "", author_id=author_id,
-        language=language or "", date_from=start, date_to=end + timedelta(days=1) if end else None,
-    )
-    rows = []
-    for item in repo.list_documents(filters):
-        doc, created = item.document, _local(item.document.created_at)
-        rows.append(LibraryRow(
-            id=doc.id, title=doc.title, company=doc.company, topic=doc.topic,
-            template_name=get_template(doc.template_id).name, language=doc.language, author=item.author,
-            created=f"{created:%d %b %Y %H:%M}", month=f"{created:%B %Y}",
-            version_count=item.version_count, latest=f"{_local(item.latest_version_at):%d %b %Y %H:%M}",
-        ))
-    return rows
+    return lib.rows(search, template_id, company, author_id, language, date_from, date_to)
 
 
-def group_by_month(rows: list[LibraryRow]) -> "OrderedDict[str, list[LibraryRow]]":
-    """Group library rows by month, keeping newest-first order."""
-    groups: OrderedDict[str, list[LibraryRow]] = OrderedDict()
-    for row in rows:
-        groups.setdefault(row.month, []).append(row)
-    return groups
+def library_xlsx(admin: CurrentUser, **filters) -> tuple[bytes, str]:
+    """Return the filtered library as an Excel file and its download name."""
+    items = library(admin, **filters)
+    stamp = datetime.now()
+    data = table_to_xlsx("Documents", lib.LIBRARY_HEADERS, lib.library_table(items),
+                         note=f"Grimoire document library, exported {stamp:%d %b %Y %H:%M} by {admin.username}. "
+                              f"{len(items)} document(s).")
+    repo.log_action(admin.id, "library_exported", "document", None, f"{len(items)} rows")
+    return data, f"Grimoire_documents_{stamp:%Y%m%d_%H%M}.xlsx"
 
 
 def versions(admin: CurrentUser, document_id: int) -> list[VersionInfo]:
@@ -178,55 +121,65 @@ def versions(admin: CurrentUser, document_id: int) -> list[VersionInfo]:
     require_admin(admin)
     if repo.get_document(document_id) is None:
         raise AuthError("That document does not exist.")
-    names = _usernames()
-    return [
-        VersionInfo(
-            id=v.id, version_no=v.version_no, created=f"{_local(v.created_at):%d %b %Y %H:%M}",
-            author=names.get(v.created_by, "unknown"),
-            files=[FileInfo(f.id, f.format) for f in repo.export_files_for_version(v.id)],
-        )
-        for v in repo.versions_for_document(document_id)
-    ]
+    return lib.versions_of(document_id)
 
 
 def version_preview(admin: CurrentUser, version_id: int) -> str:
     """Return a finalized version as safe HTML for reading in the browser."""
     require_admin(admin)
-    version = repo.get_version(version_id)
-    if version is None:
-        raise AuthError("That version does not exist.")
-    return markdown_to_html(version.content_md)
+    return lib.preview_html(version_id)
 
 
-def file_for_download(admin: CurrentUser, file_id: int) -> tuple[Path, str]:
+def file_for_download(admin: CurrentUser, file_id: int):
     """Return the path and download name of an exported file, after checking it has not been altered."""
     require_admin(admin)
-    record = repo.get_export_file(file_id)
-    if record is None:
-        raise ExportError("That file does not exist.")
-    root = settings.exports_dir.resolve()
-    path = (root / record.file_path).resolve()
-    if not path.is_relative_to(root):  # Never serve anything outside the exports folder.
-        raise ExportError("That file path is not allowed.", detail=record.file_path)
-    if not path.exists():
-        raise ExportError("The file is missing from the exports folder. Restore it from a backup.", detail=str(path))
-    if sha256_of(path) != record.sha256:
-        repo.log_action(admin.id, "file_integrity_failed", "export_file", file_id, record.file_path)
-        raise ExportError("This file has been changed since it was finalized, so it was not downloaded. "
-                          "Restore it from a backup.", detail=record.file_path)
-    version = repo.get_version(record.version_id)
-    document = repo.get_document(version.document_id)
-    repo.log_action(admin.id, "file_downloaded", "export_file", file_id, record.file_path)
-    return path, download_name(document.title, version.version_no, _local(version.created_at), record.format)
+    return lib.checked_file(admin.id, file_id, settings.exports_dir)
+
+
+def _ranked(counts: Counter) -> list[tuple[str, int]]:
+    """Most common first; anything past DASHBOARD_TOP is added up as 'Others'."""
+    ranked = counts.most_common()
+    if len(ranked) <= DASHBOARD_TOP:
+        return ranked
+    head = ranked[:DASHBOARD_TOP - 1]
+    return head + [("Others", sum(n for _, n in ranked[DASHBOARD_TOP - 1:]))]
+
+
+def dashboard(admin: CurrentUser, today: datetime | None = None) -> Dashboard:
+    """Count finalized documents per month, type, author and language for the dashboard."""
+    require_admin(admin)
+    today = (today or datetime.now()).astimezone()
+    facts = repo.document_facts()
+    names = lib.usernames()
+    months: list[tuple[int, int]] = []
+    year, month = today.year, today.month
+    for _ in range(DASHBOARD_MONTHS):
+        months.append((year, month))
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+    months.reverse()
+    per_month = Counter()
+    for fact in facts:
+        created = lib.local(fact.created_at)
+        per_month[(created.year, created.month)] += 1
+    return Dashboard(
+        total_documents=len(facts),
+        total_versions=repo.count_versions(),
+        active_users=sum(1 for u in repo.list_users() if u.is_active),
+        this_month=per_month[(today.year, today.month)],
+        per_month=[(f"{datetime(y, m, 1):%b %Y}", per_month[(y, m)]) for y, m in months],
+        by_type=_ranked(Counter(get_template(f.template_id).name for f in facts)),
+        by_author=_ranked(Counter(names.get(f.user_id, "unknown") for f in facts)),
+        by_language=_ranked(Counter(f.language for f in facts)),
+    )
 
 
 def activity(admin: CurrentUser, limit: int = ACTIVITY_LIMIT) -> list[ActivityRow]:
     """Return recent audit log entries in plain language, newest first."""
     require_admin(admin)
-    names = _usernames()
+    names = lib.usernames()
     return [
         ActivityRow(
-            when=f"{_local(e.created_at):%d %b %Y %H:%M}",
+            when=f"{lib.local(e.created_at):%d %b %Y %H:%M}",
             user=names.get(e.user_id, "-") if e.user_id else "-",
             action=ACTION_LABELS.get(e.action, e.action),
             # For actions on an account, name the account (e.g. "demo.user (role=user)").
@@ -235,6 +188,18 @@ def activity(admin: CurrentUser, limit: int = ACTIVITY_LIMIT) -> list[ActivityRo
         )
         for e in repo.recent_audit_entries(limit)
     ]
+
+
+def activity_xlsx(admin: CurrentUser) -> tuple[bytes, str]:
+    """Return the activity log (newest first) as an Excel file and its download name."""
+    entries = activity(admin, ACTIVITY_EXPORT_LIMIT)
+    stamp = datetime.now()
+    data = table_to_xlsx("Activity", ["When", "User", "Action", "Detail"],
+                         [[e.when, e.user, e.action, e.detail] for e in entries],
+                         note=f"Grimoire activity log, exported {stamp:%d %b %Y %H:%M} by {admin.username}. "
+                              f"Newest {len(entries)} entries.")
+    repo.log_action(admin.id, "activity_exported", "audit_log", None, f"{len(entries)} rows")
+    return data, f"Grimoire_activity_{stamp:%Y%m%d_%H%M}.xlsx"
 
 
 def backup_now(admin: CurrentUser) -> str:

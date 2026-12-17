@@ -13,8 +13,8 @@
 | 6 | Admin: library, users, activity log, backups | Done |
 | 6d | Hardening: fixes from the code review below | Done |
 | 8 | Quality and submission: evaluation set, language checks, README examples, fresh-clone test | Required, after 6b and 6c |
-| **6b** | **"My documents" page, admin dashboard, Excel export** | **Next** |
-| 6c | REST API (`/api/v1`) with token auth and tests | After 6b |
+| 6b | "My documents" page, admin dashboard, Excel export | Done |
+| **6c** | **REST API (`/api/v1`) with token auth and tests** | **Next** |
 | 7 | Construction templates (AI, SOI, payment certificate, register) | Optional |
 | 9 | Presentation | Day 9–10 |
 
