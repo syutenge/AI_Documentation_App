@@ -1,1 +1,1 @@
-"""S4 Documents: template catalog, DOCX/PDF/XLSX rendering and deterministic calculators."""
+"""S4 Documents: template catalog, sample reading, and DOCX/PDF/XLSX rendering."""

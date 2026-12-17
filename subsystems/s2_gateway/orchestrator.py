@@ -38,7 +38,7 @@ AI_WRITERS_AT_ONCE = 1
 _ai_slots = asyncio.Semaphore(AI_WRITERS_AT_ONCE)
 WAITING_NOTE = "Waiting for another document to finish"
 
-# How many earlier chat messages are sent to the AI with each request (Phase 3 adds compaction).
+# How many earlier chat messages are sent to the AI with each request (older ones are left out).
 HISTORY_LIMIT = 8
 
 SUPPORTED_LANGUAGES = ["English", "Chinese (Simplified)", "Tamil", "Bahasa Melayu"]

@@ -1,5 +1,6 @@
 """SQLite connection setup, table creation and the triggers that make saved records append-only."""
 
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -56,6 +57,10 @@ def init_db(database_path: Path) -> Engine:
         _add_missing_columns(connection)
         for statement in APPEND_ONLY_TRIGGERS + EXTRA_INDEXES:
             connection.execute(text(statement))
+        # A random id for this database file, made once. Browser drafts are stored under it, so a draft from a
+        # database that was reset can never reappear in a new chat that happens to get the same number.
+        connection.execute(text("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES "
+                                "('database_id', :value, CURRENT_TIMESTAMP)"), {"value": secrets.token_hex(8)})
     _engine = engine
     return engine
 

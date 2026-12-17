@@ -10,7 +10,7 @@ from nicegui import background_tasks, run, ui
 from core.errors import GrimoireError
 from subsystems.s1_presentation.components.history import EditHistory
 from subsystems.s1_presentation.session import current_user, log_out, seconds_left, touch
-from subsystems.s2_gateway import chats, documents, editor as doc_editor
+from subsystems.s2_gateway import app_settings, chats, documents, editor as doc_editor
 from subsystems.s2_gateway.auth import CurrentUser
 from subsystems.s2_gateway.orchestrator import (
     ErrorEvent,
@@ -48,8 +48,8 @@ BLANK_PAGE_HINT = "Your document will appear here. Describe what you need in the
 
 
 def draft_key(user_id: int, chat_id: int) -> str:
-    """Local-storage key for a chat's unsaved draft."""
-    return f"grimoire:draft:{user_id}:{chat_id}"
+    """Local-storage key for a chat's unsaved draft, tied to this database so a reset never brings old drafts back."""
+    return f"grimoire:draft:{app_settings.database_id()}:{user_id}:{chat_id}"
 
 
 class Workspace:

@@ -150,3 +150,8 @@ def logo_data_uri(app_settings: AppSettings | None = None) -> str:
     path = (app_settings or current()).logo_path
     media = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
     return f"data:{media};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+
+
+def database_id() -> str:
+    """The random id of the current database file ('' before it exists); browser drafts are stored under it."""
+    return repo.get_settings().get("database_id", "") if is_initialised() else ""

@@ -1,13 +1,12 @@
 # Grimoire — AI Document Assistant for the Office
 
-> **Status:** work in progress (capstone project, DigiPen Institute of Technology Singapore — AI Application Development 2026).
-> Sections marked _TODO_ will be completed as features are built.
+> Capstone project for the AI Application Development 2026 programme at DigiPen Institute of Technology Singapore.
 
 ## 1. Project Title and Description
 
 **Grimoire** turns rough notes and plain-language requests into finished, house-style office documents. It asks for missing details, checks its own work, and runs entirely on your own computer.
 
-It is built for staff in small and mid-sized offices in Singapore — admin, HR and operations teams, clinic staff, and architecture/construction practices. You describe the document you need in a chat (or paste rough notes). Grimoire writes it onto an editable page in your organisation's house style and asks about anything missing. When you are satisfied, you export it to Word or PDF. Every finalized document is kept in a central record that administrators can search by date, type, company and topic.
+It is built for staff in small and mid-sized offices in Singapore — admin, HR and operations teams, and clinic staff. You describe the document you need in a chat (or paste rough notes). Grimoire writes it onto an editable page in your organisation's house style and asks about anything missing. When you are satisfied, you export it to Word or PDF. Every finalized document is kept in a central record that administrators can search by date, type, company and topic.
 
 > "Grimoire Pte Ltd" and "Grimoire Medical Clinic" used throughout the templates and examples are **fictional**.
 
@@ -29,8 +28,8 @@ Office staff spend hours turning meeting notes, emails and site observations int
   - **Code handles what a small model gets wrong:** day words ("by tomorrow", "next wed", "last Saturday") are written as exact dates in the document's language; a fix may only change what was flagged, and other details it blanks are put back; review findings that call something "invented" or question a date are checked against the user's request, and dropped if the request says it.
   - **Code also writes dates in the house style, corrects weekdays that do not match their date, and counts periods** ("2 days starting today" is 17 to 18 December), because the model gets these wrong.
   - **Pasted instructions to an AI** (for example "ignore previous instructions…" inside a pasted email) are never obeyed: the user is warned, any line that carries one out is removed, and nothing inside one counts as a fact the user gave.
-- **Evaluation set:** 22 realistic long requests across all 15 document types and 3 languages, scored the same way on every run (finished, template, structure, grounded, complete, dates, pasted text, language, hand-written expectations). Some cases are held back as **unseen** and never used for tuning, so their score shows whether improvements work on new requests (see *Measuring quality* below).
-- **Templates:** general office, HR, legal (draft only), clinic, and construction contract administration (extra templates).
+- **Evaluation set:** 22 realistic long requests across all 15 document types and 3 languages, scored the same way on every run (finished, template, structure, grounded, complete, dates, pasted text, language, hand-written expectations). Each new batch of cases was first run without tuning, to see whether the checks worked on requests they had not seen. In the latest run, 19 of 22 passed every score (see *Measuring quality* below).
+- **Templates:** 15 built in (general office, HR, legal drafts, clinic), plus any number an admin adds.
 - **Languages:** English, 中文, தமிழ் (beta) and Bahasa Melayu.
 - **Export:** DOCX and PDF. Downloading finalizes the document and saves it permanently (append-only, versioned).
 - **Two roles:** `user` and `admin`. Admins manage accounts and see all finalized documents, but **cannot read chats**.
@@ -56,7 +55,6 @@ Office staff spend hours turning meeting notes, emails and site observations int
 | HR | Leave request, job offer letter, reference letter, resignation letter |
 | Legal (draft only, not legal advice) | Service agreement, NDA |
 | Clinic | Medical certificate (for clinic staff; medical details are entered by the doctor) |
-| Construction (extra) | Architect's Instruction (SIA), Superintending Officer's Instruction (PSSCOC), Payment Certificate + Payment Response (SIA / PSSCOC), instruction register (Excel) |
 | Fallback | General document |
 | Your own | Any number of custom types, added by an admin in **Admin → Templates** |
 
@@ -68,7 +66,7 @@ Office staff spend hours turning meeting notes, emails and site observations int
 | Interface and web server | NiceGUI (built on FastAPI) |
 | AI model | Ollama running **Qwen3 8B** locally (no API key needed) |
 | Database | SQLite via SQLModel |
-| Documents | pandoc (`pypandoc_binary`), docxtpl, python-docx, openpyxl, pypdf (reading PDF samples) |
+| Documents | pandoc (`pypandoc_binary`), python-docx, openpyxl, pypdf (reading PDF samples) |
 | PDF export | Microsoft Word via pywin32 (a hidden, separate Word instance), LibreOffice as fallback |
 | Security and config | bcrypt, nh3, python-dotenv |
 | Testing | pytest |
@@ -82,7 +80,7 @@ Grimoire is a modular application split into five subsystems with strict boundar
 | `s1_presentation` | Two front ends: the NiceGUI pages and the REST API (`/api/v1`). Neither touches the database or the AI directly |
 | `s2_gateway` | Orchestrates workflows, authentication, sessions and API tokens, permission checks |
 | `s3_ai` | System prompts, Ollama provider, generation loop, validators |
-| `s4_documents` | Template catalog, DOCX/PDF/XLSX rendering, calculators |
+| `s4_documents` | Template catalog, reading uploaded samples, DOCX/PDF/XLSX rendering |
 | `s5_records` | Database models, repositories, audit log, privacy (NRIC masking) |
 
 `s1` only talks to `s2`; `s3`, `s4` and `s5` never import each other. The AI sits behind an `LLMProvider` interface, so switching from Ollama to another provider means adding one class.
@@ -113,6 +111,7 @@ For people who do not use the terminal, three files in the project folder do eve
 | `setup.bat` | Run once. Creates the Python environment, installs packages, creates `.env` with a random session secret, asks you to choose the admin password (typing is hidden), and downloads the AI model. Safe to run again. |
 | `start.bat` | Starts Grimoire and opens it in your browser. Keep its window open while you use Grimoire; close it to stop. |
 | `run_tests.bat` | Runs the automated tests (about a minute; no AI model needed) and says whether they passed. |
+| `reset.bat` | Deletes **all** saved data (accounts, chats, finalized documents, exported files, logins) for a fresh start, e.g. before a demo. Close Grimoire first; you must type `RESET`, and a backup is made in `data/backups/` first so it can be undone. `.env` is kept, so the admin account is recreated on the next start. |
 
 Python 3.12 and Ollama must be installed first (see Prerequisites); `setup.bat` says so if either is missing.
 
@@ -161,7 +160,9 @@ With Ollama running, run the evaluation set against the real model. Each run tak
 ```powershell
 python -m evals.run --runs 2
 ```
-It prints a pass or fail for each score of each run, pass rates for the **dev** cases (used while improving prompts and checks) and the **unseen** cases (never used for tuning), and what failed. The full documents and failures are saved in `evals/results/` (not committed) so one run can be compared with the next. `--split unseen` runs only the held-back cases; `--case <id>` runs one case.
+It prints a pass or fail for each score of each run, the pass rates, and what failed. The full documents and failures are saved in `evals/results/` (not committed) so one run can be compared with the next. `--case <id>` runs one case. Cases are marked **dev** (already used while improving the checks) or **unseen** (not yet looked at); add new requests as `unseen` in `evals/cases.py` to test whether the checks work on requests they were not tuned for, and run them with `--split unseen`.
+
+**Latest result:** 19 of 22 cases passed every score. All 22 passed on structure, dates, language and pasted instructions; the 3 failures were details the model left out, which Grimoire flagged under "Still to fix".
 
 ### Using the REST API
 
@@ -195,13 +196,29 @@ grimoire.office.lan {
 
 ## 5. Usage Examples
 
-_TODO — two real input/output examples with screenshots will be added once the app runs, e.g.:_
+**1. Meeting minutes from rough notes.** Start a new chat and type:
 
-1. **Meeting minutes from rough notes** — paste unstructured notes → formal minutes with an action-item table.
-2. **Leave request from one sentence** — "I need leave next week for my sister's wedding" → Grimoire asks for the dates and cover arrangements, then writes the request.
+```
+minutes: mtg 3pm today w Tan (chair), Priya. budget approved 15k. priya to chase vendor by fri. next mtg same time next week
+```
+
+Grimoire picks the Meeting Minutes template and writes the minutes onto the page. Run on Thursday 17 December 2026, the result included:
+
+| Field | Written as |
+|---|---|
+| Date | Thursday 17 December 2026, 3:00 pm |
+| Decision | Budget of SGD 15,000 approved |
+| Action item | Priya to chase vendor by Friday 18 December 2026 |
+| Next meeting | Thursday 24 December 2026, 3:00 pm |
+| Venue | `[TO BE CONFIRMED: venue]` (never given, so not invented) |
+
+The day words became real dates, "15k" became the house style, and the review step ran automatically. Edit anything on the page, then press **Finalize** to save it as version 1 and download it as Word or PDF.
+
+**2. A request with details missing.** Type `I need to apply for leave for my sister's wedding`. The leave request needs dates before it can be written, so Grimoire asks for them in the chat. Reply with the dates (for example `24 to 26 dec, Priya covers my work`) and it writes the leave request with the dates worked out, the reason and the cover arrangement, leaving anything you didn't give as `[TO BE CONFIRMED]`. A longer request that already contains the dates is drafted at once.
 
 ## 6. Known Limitations
 
+- **Details left out:** an 8B model sometimes leaves out a detail you gave (a name, an amount, a date). Grimoire checks for this and lists anything missing under "Still to fix", so you can add it on the page before finalizing.
 - **Tamil output** is noticeably weaker than English or Chinese with an 8B model, so it is labelled beta.
 - **Unsaved drafts** are stored only in the browser that created them; they are not synced across devices until finalized.
 - **PDF export** requires Microsoft Word or LibreOffice to be installed, and takes about 10 seconds. Without either, the Word file is still saved and the app says why the PDF is missing.
@@ -212,7 +229,7 @@ _TODO — two real input/output examples with screenshots will be added once the
 - **Custom templates** are only as good as their instructions: an 8B model follows 4-6 short, specific rules best. Built-in templates can be switched off but not edited in the app (copy one as a new template to make a variant).
 - **Login lockout** is kept in memory: after 5 wrong passwords, that username is locked for 5 minutes on that computer only. Restarting the app clears it.
 - **Branding:** the organisation name, tagline, logo and header alignment are changed in Admin → Settings. Fonts and colours live in `assets/reference.docx`, generated by `python -m scripts.build_assets`.
-- **Translated wording:** an 8B model sometimes picks a slightly wrong term in Chinese (in testing it titled a leave request 离职申请, "resignation application"). Code now gives it the correct title for each document type in Chinese and Malay, but wording inside the document can still need a touch-up; the page is editable. Dates in non-English documents may be written in the English house style ("24 December 2026").
+- **Translated wording:** an 8B model sometimes picks a slightly wrong term in Chinese (in testing it titled a leave request 离职申请, "resignation application"). Code now gives it the correct title for each document type in Chinese and Malay, but wording inside the document can still need a touch-up; the page is editable.
 - **Chat language:** replies and review comments follow the language you type in; the document follows the language chosen in the dropdown. A few fixed app messages (such as "This is a new Leave Request on a fresh page") are always in English.
 - **Writing examples (RAG)** use keyword ranking, not meaning: a request worded very differently from an approved document may not find it. Malay and English share an alphabet, so code cannot check that a "Bahasa Melayu" draft is not actually English.
 
@@ -220,3 +237,11 @@ _TODO — two real input/output examples with screenshots will be added once the
 
 - Semantic (embedding) search for writing examples, alongside the current keyword ranking.
 - Admin-editable prompts and a contract clause library for assembling agreements from approved clauses.
+- Construction contract templates (Architect's Instructions, payment certificates with the arithmetic done in code).
+- Tamper evidence for records: chain each version and activity-log entry to the previous one, with a "verify records" check. Today, append-only rules protect records from the app, but not from someone who edits the database file directly.
+- A restore tool for backups, and copying backups to a second drive.
+- A queue position ("you are #2") when several people use the AI at once, and a limit of one request per person.
+- Clearing unsaved browser drafts on logout, and expiring old drafts.
+- Accepting only embedded or uploaded images in the editor, never images from web addresses.
+- Required headings translated per language, instead of checked in English.
+- Automated tests for the web interface, and an accessibility check.
