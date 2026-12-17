@@ -41,6 +41,8 @@ class CurrentUser:
     id: int
     username: str
     role: str
+    session_version: int = 0  # Sessions holding an older number are logged out.
+    must_change_password: bool = False  # True after an admin set a temporary password.
 
     @property
     def is_admin(self) -> bool:
@@ -197,7 +199,8 @@ def authenticate(username: str, password: str, ip: str = LOCAL_IP) -> CurrentUse
 
 def _to_current_user(user: User) -> CurrentUser:
     """Convert a database user into the safe CurrentUser shape."""
-    return CurrentUser(id=user.id, username=user.username, role=user.role)
+    return CurrentUser(id=user.id, username=user.username, role=user.role,
+                       session_version=user.session_version, must_change_password=user.must_change_password)
 
 
 def is_session_expired(last_activity: float, now: float | None = None, timeout_minutes: int | None = None) -> bool:
@@ -256,7 +259,8 @@ def create_account(actor: CurrentUser, username: str, password: str, role: str =
     problem = password_problem(password, username)
     if problem:
         raise AuthError(problem)
-    user = repo.create_user(username, hash_password(password), role)
+    # The admin chose this password, so the user must replace it with their own at first login.
+    user = repo.create_user(username, hash_password(password), role, must_change_password=True)
     repo.log_action(actor.id, "user_created", "user", user.id, f"role={role}")
     return _to_current_user(user)
 
@@ -285,8 +289,30 @@ def reset_password(actor: CurrentUser, user_id: int, new_password: str) -> None:
     problem = password_problem(new_password, target.username)
     if problem:
         raise AuthError(problem)
-    repo.set_password_hash(user_id, hash_password(new_password))
+    # Ends the user's open sessions, and they must choose their own password at next login.
+    repo.set_password_hash(user_id, hash_password(new_password), must_change_password=True)
     repo.log_action(actor.id, "password_reset", "user", user_id)
+
+
+def change_own_password(user: CurrentUser, current_password: str, new_password: str) -> CurrentUser:
+    """A user replaces their own password; other open sessions are logged out. Returns the refreshed user."""
+    account = repo.get_user(user.id)
+    if account is None or not account.is_active:
+        raise AuthError("This account is not active.")
+    if not verify_password(current_password or "", account.password_hash):
+        repo.log_action(user.id, "password_change_failed")
+        raise AuthError("Your current password is not correct.")
+    if current_password == new_password:
+        raise AuthError("The new password must be different from the current one.")
+    problem = password_problem(new_password or "", account.username)
+    if problem:
+        raise AuthError(problem)
+    repo.set_password_hash(user.id, hash_password(new_password), must_change_password=False)
+    repo.log_action(user.id, "password_changed")
+    refreshed = get_active_user(user.id)
+    if refreshed is None:
+        raise AuthError("This account is not active.")
+    return refreshed
 
 
 def list_accounts(actor: CurrentUser) -> list[UserSummary]:

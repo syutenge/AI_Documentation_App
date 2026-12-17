@@ -25,6 +25,11 @@ class User(SQLModel, table=True):
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=now)
     last_login_at: datetime | None = None
+    # Raised when the password changes or the account is deactivated: every open session with an
+    # older number is logged out.
+    session_version: int = Field(default=0)
+    # Set for accounts created or reset by an admin: the user must choose their own password first.
+    must_change_password: bool = Field(default=False)
 
 
 class Chat(SQLModel, table=True):

@@ -62,7 +62,11 @@ def init_db(database_path: Path) -> Engine:
 
 # Columns added after the first release: (table, column, SQL type). create_all() does not add
 # columns to existing tables, so older database files are upgraded here.
-ADDED_COLUMNS = [("messages", "document_md", "TEXT")]
+ADDED_COLUMNS = [
+    ("messages", "document_md", "TEXT"),
+    ("users", "session_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "must_change_password", "BOOLEAN NOT NULL DEFAULT 0"),
+]
 
 
 def _add_missing_columns(connection) -> None:

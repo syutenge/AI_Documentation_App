@@ -11,6 +11,8 @@ from subsystems.s5_records.privacy import mask_nric
 
 ROLE_USER_MESSAGE = "user"
 ROLE_ASSISTANT_MESSAGE = "assistant"
+# Notes from the app itself ("Saved as version 2", "Stopped"): shown in the chat, never sent to the AI.
+ROLE_NOTE_MESSAGE = "note"
 
 
 @dataclass(frozen=True)
@@ -66,18 +68,23 @@ def open_chat(user: CurrentUser, chat_id: int) -> tuple[ChatSummary, list[ChatMe
 def history_for_ai(user: CurrentUser, chat_id: int) -> list[Message]:
     """Return the chat's messages in the format the AI expects."""
     _owned_chat(user, chat_id)
-    return [{"role": m.role, "content": m.content} for m in repo.list_messages(chat_id)]
+    return [{"role": m.role, "content": m.content} for m in repo.list_messages(chat_id) if m.role != ROLE_NOTE_MESSAGE]
 
 
 def save_turn(user: CurrentUser, chat_id: int, user_message: str | None, assistant_reply: str,
-              document_md: str | None = None, title: str | None = None, template_id: str | None = None) -> None:
-    """Store one turn (NRICs masked) and update the chat's title/type. user_message is None for a regenerate."""
+              document_md: str | None = None, title: str | None = None, template_id: str | None = None,
+              note: bool = False) -> None:
+    """Store one turn (NRICs masked) and update the chat's title/type. user_message is None for a regenerate.
+
+    note=True stores the reply as an app note (shown in the chat, left out of what the AI sees).
+    """
     _owned_chat(user, chat_id)
     if user_message:
         repo.add_message(chat_id, ROLE_USER_MESSAGE, mask_nric(user_message))
     if assistant_reply:
         masked_doc = mask_nric(document_md) if document_md else None
-        repo.add_message(chat_id, ROLE_ASSISTANT_MESSAGE, mask_nric(assistant_reply), masked_doc)
+        role = ROLE_NOTE_MESSAGE if note else ROLE_ASSISTANT_MESSAGE
+        repo.add_message(chat_id, role, mask_nric(assistant_reply), masked_doc)
     if title or template_id:
         repo.update_chat(chat_id, user.id, title=title or None, template_id=template_id)
 

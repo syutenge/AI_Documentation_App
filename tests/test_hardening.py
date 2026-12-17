@@ -15,7 +15,7 @@ from subsystems.s3_ai.provider import LLMProvider
 from subsystems.s4_documents import export
 from subsystems.s5_records.privacy import mask_nric
 
-GOOD_PLAN = {"on_topic": True, "template_id": "general", "title": "Note", "ready": True, "questions": [], "reply": "Done."}
+GOOD_PLAN = {"on_topic": True, "template_id": "general", "different_document": False, "title": "Note", "ready": True, "questions": [], "reply": "Done."}
 GOOD_REVIEW = {"issues": [], "summary": "Looks fine."}
 DOCUMENT = "# Office Note\n\nThe pantry will be cleaned on the usual schedule. Please keep it tidy."
 

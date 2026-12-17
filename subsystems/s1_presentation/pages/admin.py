@@ -48,6 +48,7 @@ class AdminPage:
             ui.space()
             ui.button("Workspace", icon="edit_note", on_click=lambda: ui.navigate.to("/")).props("flat color=white dense")
             ui.label(self.admin.username).classes("text-sm")
+            ui.button(icon="key", on_click=lambda: ui.navigate.to("/password")).props("flat color=white dense").tooltip("Change password")
             ui.button("Log out", on_click=self.logout).props("flat color=white dense")
 
         with ui.tabs().classes("w-full") as tabs:
@@ -198,7 +199,7 @@ class AdminPage:
                 except GrimoireError as error:
                     ui.notify(error.user_message, type="warning")
                     return
-                ui.notify(f"Account '{created.username}' created. Give them the temporary password in person.", type="positive")
+                ui.notify(f"Account '{created.username}' created. Give them the temporary password in person; they must change it when they first log in.", type="positive")
                 username.set_value("")
                 password.set_value("")
                 self.refresh_users()
@@ -332,6 +333,8 @@ def register() -> None:
         user = current_user()
         if user is None:
             return RedirectResponse("/login")
+        if user.must_change_password:
+            return RedirectResponse("/password")
         if not user.is_admin:
             return RedirectResponse("/")
         touch()  # Opening the page counts as activity.

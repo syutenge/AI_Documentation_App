@@ -2,7 +2,9 @@
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
+
+from subsystems.s3_ai.dates import DateMention, find_dates, nearest_year, relative_dates
 
 # Phrases that signal chatty or low-quality AI writing. Matched case-insensitively.
 BANNED_PHRASES = [
@@ -37,9 +39,13 @@ class DocumentRules:
     language: str = "English"
 
 
+# The markers that wrap the user's request in prompts; a small model occasionally copies them into its answer.
+REQUEST_MARKER_PATTERN = re.compile(r"^\s*(?:<<<REQUEST|REQUEST>>>)\s*$", re.MULTILINE)
+
+
 def clean_output(text: str) -> str:
-    """Remove thinking tags and a wrapping code fence that small models sometimes add."""
-    text = THINK_PATTERN.sub("", text).strip()
+    """Remove thinking tags, copied prompt markers and a wrapping code fence that small models sometimes add."""
+    text = REQUEST_MARKER_PATTERN.sub("", THINK_PATTERN.sub("", text)).strip()
     fenced = FENCE_PATTERN.match(text)
     if fenced:
         text = fenced.group(1).strip()
@@ -108,15 +114,6 @@ def check_document(document: str, rules: DocumentRules) -> list[str]:
 # ---------------------------------------------------------------------------
 # Grounding checks: catch details the model made up rather than took from the user.
 # ---------------------------------------------------------------------------
-MONTHS = ["january", "february", "march", "april", "may", "june", "july",
-          "august", "september", "october", "november", "december"]
-DOCUMENT_DATE_PATTERN = re.compile(
-    r"\b(\d{1,2})\s+(" + "|".join(m.capitalize() for m in MONTHS) + r")\s+(\d{4})\b"
-)
-WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-# How far ahead weekday words like "fri" are resolved (matches the calendar given to the model).
-RELATIVE_DAYS_AHEAD = 14
-
 # Values small models invent when they lack real details. Flagged unless the user wrote them.
 FAKE_VALUE_PATTERNS = [
     re.compile(r"\b\d{1,4}\s+(?:\w+\s+){0,2}(?:Business|Main|Example|Sample)\s+(?:Street|Road|Avenue)\b", re.IGNORECASE),
@@ -128,49 +125,34 @@ FAKE_VALUE_PATTERNS = [
 ]
 
 
-def _mentioned(source: str, day: int, month_index: int, year: int) -> bool:
-    """True if the source text states this date, e.g. '5 January', 'Jan 5', '5/1' or '5 to 7 January'."""
-    month = MONTHS[month_index - 1]
-    has_month = re.search(rf"\b{month[:3]}", source) is not None
-    has_day = re.search(rf"(?<![\d/]){day}(?:st|nd|rd|th)?\b", source) is not None
-    numeric = re.search(rf"\b0?{day}[/.-]0?{month_index}\b", source) is not None
-    return (has_month and has_day) or numeric
-
-
-def _relative_dates(source: str, today: date) -> set[date]:
-    """Dates the source refers to with words such as 'today', 'tomorrow', 'next week' or 'fri'."""
-    found: set[date] = set()
-    if re.search(r"\btoday\b", source):
-        found.add(today)
-    if re.search(r"\btomorrow\b", source):
-        found.add(today + timedelta(days=1))
-    if re.search(r"\bnext week\b", source):
-        found.add(today + timedelta(days=7))
-    for offset in range(1, RELATIVE_DAYS_AHEAD + 1):
-        day = today + timedelta(days=offset)
-        name = WEEKDAYS[day.weekday()]
-        if re.search(rf"\b{name[:3]}(?:{name[3:]})?\b", source):
-            found.add(day)
-    return found
+def _grounded(mention: DateMention, facts: list[DateMention], relative: set[date], today: date) -> bool:
+    """True if a document date matches today, a relative word, or a date the user wrote (same day, month and year)."""
+    for fact in facts:
+        if (fact.day, fact.month) != (mention.day, mention.month):
+            continue
+        if mention.year is None:
+            return True
+        expected = fact.year or nearest_year(fact.day, fact.month, today)
+        if mention.year == expected:
+            return True
+    value = mention.as_date(mention.year or today.year)
+    return value is not None and (value == today or value in relative)
 
 
 def ungrounded_dates(document: str, sources: list[str], today: date) -> list[str]:
-    """List dates in the document that the user never gave (directly or as 'today', 'fri', 'next week')."""
-    source = " ".join(sources).lower()
-    relative = _relative_dates(source, today)
+    """List dates in the document that the user never gave (directly, in any common format, or as 'today', 'fri', 'next week').
+
+    The year is checked too: '5 Jan' asked for in December means next January, so '5 January' of the
+    current year is flagged. Only text the user wrote should be passed as sources, never earlier AI drafts.
+    """
+    source = " ".join(sources)
+    facts = find_dates(source)
+    relative = relative_dates(source, today)
     flagged: list[str] = []
-    for match in DOCUMENT_DATE_PATTERN.finditer(document):
-        day, month_name, year = int(match.group(1)), match.group(2).lower(), int(match.group(3))
-        month_index = MONTHS.index(month_name) + 1
-        try:
-            value = date(year, month_index, day)
-        except ValueError:
-            flagged.append(match.group(0))  # Impossible date such as 31 February.
-            continue
-        if value == today or value in relative or _mentioned(source, day, month_index, year):
-            continue
-        if match.group(0) not in flagged:
-            flagged.append(match.group(0))
+    for mention in find_dates(document, include_short_numeric=False):
+        impossible = mention.as_date(mention.year or 2000) is None  # 2000 is a leap year, so 29 Feb is allowed.
+        if (impossible or not _grounded(mention, facts, relative, today)) and mention.text not in flagged:
+            flagged.append(mention.text)
     return flagged
 
 

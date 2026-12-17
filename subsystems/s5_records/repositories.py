@@ -34,10 +34,10 @@ def get_user(user_id: int) -> User | None:
         return session.get(User, user_id)
 
 
-def create_user(username: str, password_hash: str, role: str) -> User:
+def create_user(username: str, password_hash: str, role: str, must_change_password: bool = False) -> User:
     """Add a new user account."""
     with get_session() as session:
-        user = User(username=username, password_hash=password_hash, role=role)
+        user = User(username=username, password_hash=password_hash, role=role, must_change_password=must_change_password)
         session.add(user)
         session.flush()
         session.refresh(user)
@@ -51,19 +51,24 @@ def list_users() -> list[User]:
 
 
 def set_user_active(user_id: int, active: bool) -> None:
-    """Activate or deactivate a user account."""
+    """Activate or deactivate a user account; this also ends all of the user's open sessions."""
     with get_session() as session:
         user = session.get(User, user_id)
         if user:
             user.is_active = active
+            user.session_version += 1
 
 
-def set_password_hash(user_id: int, password_hash: str) -> None:
-    """Replace a user's password hash (used for password resets)."""
+def set_password_hash(user_id: int, password_hash: str, must_change_password: bool = False) -> int:
+    """Replace a user's password hash and end their open sessions; return the new session version."""
     with get_session() as session:
         user = session.get(User, user_id)
-        if user:
-            user.password_hash = password_hash
+        if not user:
+            return 0
+        user.password_hash = password_hash
+        user.must_change_password = must_change_password
+        user.session_version += 1
+        return user.session_version
 
 
 def count_active_admins() -> int:

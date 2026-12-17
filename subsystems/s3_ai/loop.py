@@ -27,7 +27,9 @@ from subsystems.s3_ai.prompts import (
     REVIEW_PROMPT,
     REVISION_REQUEST_PROMPT,
     TEMPLATE_BLOCK_PROMPT,
+    DATES_NOTE_PROMPT,
 )
+from subsystems.s3_ai.dates import find_dates, written_out
 from subsystems.s3_ai.provider import LLMProvider, Message
 from subsystems.s3_ai.validators import (
     DocumentRules,
@@ -121,6 +123,10 @@ class GenerationRequest:
     current_template_id: str | None = None
     language: str = "English"
     context_tokens: int = DEFAULT_CONTEXT_TOKENS  # The model's memory size (OLLAMA_NUM_CTX).
+    # For the grounding checks: everything the user has typed in this chat (not trimmed for the model's
+    # memory), and the last document the AI wrote, so the user's own edits to the page can be told apart.
+    user_texts: list[str] = field(default_factory=list)
+    ai_document: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +200,7 @@ class PlanOutput(BaseModel):
 
     on_topic: bool
     template_id: str
+    different_document: bool
     title: str
     ready: bool
     questions: list[str]
@@ -349,6 +356,30 @@ def build_planner_messages(request: GenerationRequest) -> list[Message]:
     return [{"role": "system", "content": system}, *request.history, {"role": "user", "content": request.user_message}]
 
 
+def _normalised_line(line: str) -> str:
+    """A line without Markdown symbols, extra spaces or case, so the editor's re-formatting is not mistaken for an edit."""
+    return re.sub(r"\s+", " ", re.sub(r"[#*_|\\>`-]", " ", line)).strip().lower()
+
+
+def user_written_parts(current_document: str, ai_document: str) -> str:
+    """The lines of the page the user added or changed since the AI last wrote it (all of it if the AI never did)."""
+    if not ai_document.strip():
+        return current_document
+    ai_lines = {_normalised_line(line) for line in ai_document.splitlines()}
+    return "\n".join(line for line in current_document.splitlines() if _normalised_line(line) not in ai_lines)
+
+
+def dates_note(request_text: str, today: date | None = None) -> str:
+    """Spell out the dates in a request (12月24日, 24/12, Dec 24) as house-style dates, so the model need not convert them."""
+    today = today or date.today()
+    spelled = []
+    for mention in find_dates(request_text):
+        full = written_out(mention, today)
+        if mention.text.lower() != full.lower() and f"'{mention.text}' means {full}" not in spelled:
+            spelled.append(f"'{mention.text}' means {full}")
+    return DATES_NOTE_PROMPT.format(dates="; ".join(spelled)) if spelled else ""
+
+
 def build_draft_messages(request: GenerationRequest, spec: DocumentSpec) -> list[Message]:
     """Build the messages for writing (or revising) the document."""
     system = build_house_style(spec, request.organisation, request.language)
@@ -356,6 +387,7 @@ def build_draft_messages(request: GenerationRequest, spec: DocumentSpec) -> list
         user = REVISION_REQUEST_PROMPT.format(document=request.current_document, request=request.user_message)
     else:
         user = NEW_REQUEST_PROMPT.format(request=request.user_message)
+    user += dates_note(request.user_message)
     return [{"role": "system", "content": system}, *request.history, {"role": "user", "content": user}]
 
 
@@ -457,6 +489,12 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
     yield StepEvent("plan", "running")
     plan = await ask_structured(provider, build_planner_messages(request), PlanOutput, PLAN_TEMPERATURE, deadline)
     template_id = plan.template_id if plan.template_id in request.specs else "general"
+    # Once a document is open, its type only changes when the user explicitly asks for a different kind of
+    # document; otherwise "make it more formal" could silently restructure it under another template.
+    open_type = request.current_template_id
+    if (request.current_document.strip() and open_type in request.specs and template_id != open_type
+            and not plan.different_document):
+        template_id = open_type
     spec = request.specs[template_id]
     if not plan.on_topic:
         # Code, not the model, writes the refusal so off-topic requests are handled consistently.
@@ -504,7 +542,9 @@ async def run_generation(provider: LLMProvider, request: GenerationRequest,
     # 3 + 4. Check with code; if problems are found, ask the model to fix them (limited attempts).
     rules = DocumentRules(spec.required_headings, spec.required_patterns, request.language)
     # Everything the user has told us: a date or detail not found here was invented by the model.
-    sources = [request.user_message, request.current_document, *(m["content"] for m in request.history)]
+    # Only what the user wrote counts: their messages and their own edits to the page. Earlier AI drafts
+    # do not, otherwise a date the AI invented once would count as "given" in every later revision.
+    sources = [request.user_message, *request.user_texts, user_written_parts(request.current_document, request.ai_document)]
 
     def find_problems(text: str) -> list[str]:
         """Run the structure checks and the grounding checks on a draft."""

@@ -122,13 +122,22 @@ async def prepare_finalize(user: CurrentUser, chat_id: int, document_md: str, te
     )
 
 
-def _unique_base(folder: Path, base: str) -> str:
-    """Avoid overwriting a file that already exists (two finalizes with the same name on the same day)."""
+def _reserve_base(folder: Path, base: str) -> str:
+    """Claim a file name nobody else is using, even if two people finalize the same title at the same moment.
+
+    The empty .docx is created with exclusive mode ("x"): the operating system lets only one caller
+    create it, so a second finalize gets the next name instead of overwriting the first file.
+    """
     candidate, counter = base, 2
-    while (folder / f"{candidate}.docx").exists() or (folder / f"{candidate}.pdf").exists():
+    while True:
+        try:
+            if not (folder / f"{candidate}.pdf").exists():
+                (folder / f"{candidate}.docx").open("xb").close()
+                return candidate
+        except FileExistsError:
+            pass
         candidate = f"{base}_{counter}"
         counter += 1
-    return candidate
 
 
 def finalize(
@@ -158,7 +167,7 @@ def finalize(
     exports_root = settings.exports_dir
     folder = exports_root / f"{when:%Y}" / f"{when:%m}"
     folder.mkdir(parents=True, exist_ok=True)
-    base = _unique_base(folder, export_basename(draft.template_id, title, version_no, when))
+    base = _reserve_base(folder, export_basename(draft.template_id, title, version_no, when))
     docx_path, pdf_path = folder / f"{base}.docx", folder / f"{base}.pdf"
 
     properties = DocumentProperties(
@@ -183,7 +192,7 @@ def finalize(
             language=draft.language, content_md=content, version_no=version_no, files=records,
         )
     except Exception as error:
-        for path in written:  # Never leave files on disk that the database does not know about.
+        for path in {docx_path, *written}:  # Never leave files (or the reserved name) the database does not know about.
             path.unlink(missing_ok=True)
         if isinstance(error, GrimoireError):
             raise

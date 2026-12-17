@@ -13,7 +13,7 @@ TOUCH_INTERVAL_SECONDS = 20
 
 def log_in(user: CurrentUser) -> None:
     """Remember the logged-in user for this browser."""
-    app.storage.user.update(user_id=user.id, last_activity=time.time())
+    app.storage.user.update(user_id=user.id, session_version=user.session_version, last_activity=time.time())
 
 
 def log_out() -> None:
@@ -47,7 +47,8 @@ def current_user() -> CurrentUser | None:
         log_out()
         return None
     user = get_active_user(user_id)
-    if user is None:
+    # A password change or deactivation raises the account's session version, ending older sessions.
+    if user is None or user.session_version != app.storage.user.get("session_version", 0):
         log_out()
         return None
     return user

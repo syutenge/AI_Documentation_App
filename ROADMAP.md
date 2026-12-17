@@ -11,14 +11,14 @@
 | 4 | 15 templates, template picker, on-demand Review | Done |
 | 5 | Finalize and export: DOCX, PDF, versioned append-only records | Done |
 | 6 | Admin: library, users, activity log, backups | Done |
-| **6d** | **Hardening: fixes from the code review below** | Part A done; part B after Phase 8 |
-| 8 | Quality and submission: evaluation set, language checks, README examples, fresh-clone test | Required |
-| 6b | "My documents" page, admin dashboard, Excel export | If time allows |
-| 6c | REST API (`/api/v1`) with token auth and tests | If time allows |
+| 6d | Hardening: fixes from the code review below | Done |
+| 8 | Quality and submission: evaluation set, language checks, README examples, fresh-clone test | Required, after 6b and 6c |
+| **6b** | **"My documents" page, admin dashboard, Excel export** | **Next** |
+| 6c | REST API (`/api/v1`) with token auth and tests | After 6b |
 | 7 | Construction templates (AI, SOI, payment certificate, register) | Optional |
 | 9 | Presentation | Day 9–10 |
 
-**Order:** 6d part A → 8 → 6d part B → 6b → 6c → 7. Part A fixes problems that could break the demo or leak data; part B makes the AI checks and accounts stronger.
+**Order (updated 17 Dec 2026):** 6d part A → 6d part B → 6b → 6c → 8 → 7. Part A fixes problems that could break the demo or leak data; part B makes the AI checks and accounts stronger.
 
 ---
 
@@ -96,17 +96,23 @@ Notes from doing it:
 - [x] **H5:** run the Word conversion in a child process with a 90-second timeout, kill it if it hangs, then fall back to LibreOffice.
 - [x] **H7:** count Chinese characters (≈ 2 characters per word) when deciding whether a request is detailed.
 
-### Part B: after Phase 8, if time allows (about 3.5 h)
-- [ ] **H1:** grounding checks:
+### Part B (done 17 Dec 2026)
+
+Notes from doing it:
+- **H1:** a new date finder (`subsystems/s3_ai/dates.py`) reads English, US, numeric, ISO, Chinese (including 十二月二十四日) and Malay dates, plus relative words in all three languages. A document date must match a date the user gave, including the year. Only what the user wrote counts as a source: their messages and the lines they changed on the page, never earlier AI drafts. Request dates are also spelled out for the model ("'12月24日' means 24 December 2026"). The Chinese leave request that got 18–20 December in part A now gets 24–26 December and passes the checks first time.
+- **Found while testing H1:** a date at the end of a sentence ("…28/12/2026.") was not recognised, because the full stop was treated as part of the number. Fixed.
+- **H6:** new accounts and admin resets must choose their own password at first login (`/password`). Any user can change their password from the key icon.
+- **C5:** documented as a Caddy reverse proxy. `BEHIND_HTTPS_PROXY=true` makes cookies HTTPS-only and takes the visitor's real address from the proxy, so lockout per computer still works. `/status` warns whenever `APP_HOST` is not local.
+- [x] **H1:** grounding checks:
   - recognise dates written as 12月24日 in requests (seen in testing), and give the model those dates in "24 December" form
   - recognise numeric, US-style, ISO, Chinese and Malay dates
   - check the year
   - require the day and month to appear together in the source
   - count only text the user wrote (their messages and their own edits) as a source, never earlier AI drafts
-- [ ] **H6:** a `session_version` column on users. A password reset or deactivation increases it, which ends every existing session. A "must change password" flag forces a new password after the first login.
-- [ ] **H8:** once a document exists, keep its template unless the user explicitly asks for a different type of document.
-- [ ] **C5:** README section "Running as a shared server": put a reverse proxy with HTTPS (Caddy) in front, set secure cookies, and show a warning on `/status` when it's served on a network without HTTPS.
-- [ ] **M1, M3, M7, M8, M11:** the quick fixes above (about 15–20 min each).
+- [x] **H6:** a `session_version` column on users. A password reset or deactivation increases it, which ends every existing session. A "must change password" flag forces a new password after the first login.
+- [x] **H8:** once a document exists, keep its template unless the user explicitly asks for a different type of document.
+- [x] **C5:** README section "Running as a shared server": put a reverse proxy with HTTPS (Caddy) in front, set secure cookies, and show a warning on `/status` when it's served on a network without HTTPS.
+- [x] **M1, M3, M7, M8, M11:** the quick fixes above (about 15–20 min each).
 
 ### Later (future work in the report)
 M2, M4, M5, M6, M9, M10, M12, plus automated interface tests.

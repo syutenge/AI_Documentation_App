@@ -83,6 +83,7 @@ class Workspace:
             ui.space()
             if self.user.is_admin:
                 ui.button("Admin", icon="admin_panel_settings", on_click=lambda: ui.navigate.to("/admin")).props("flat color=white dense")
+            ui.button(icon="key", on_click=lambda: ui.navigate.to("/password")).props("flat color=white dense").tooltip("Change password")
             ui.label(f"{self.user.username}{' (admin)' if self.user.is_admin else ''}").classes("text-sm")
             ui.button("Log out", on_click=self.logout).props("flat color=white dense")
 
@@ -449,7 +450,7 @@ class Workspace:
             self._show_finalized(result)
             try:  # Keep a note in the chat history, so the user can see later that it was finalized.
                 chats.save_turn(self.user, self.chat_id, None,
-                                f"Saved \"{result.title}\" as version {result.version_no} in the records.")
+                                f"Saved \"{result.title}\" as version {result.version_no} in the records.", note=True)
             except GrimoireError:
                 pass  # The document itself is already saved; a missing chat note is harmless.
             for file in result.files:
@@ -524,7 +525,8 @@ class Workspace:
         try:
             current_md = await run.io_bound(doc_editor.html_to_markdown, page_before)
             history = self._history_for(text, regenerate)
-            async for event in generate(text, history, current_md, self.template_id, self.language):
+            ai_document = chats.latest_document(self.user, self.chat_id) or ""
+            async for event in generate(text, history, current_md, self.template_id, self.language, ai_document):
                 if isinstance(event, StepEvent):
                     self._style_chip(self.steps[event.step], event.state, event.detail)
                 elif isinstance(event, TokenEvent):
@@ -549,7 +551,7 @@ class Workspace:
                 self.draft_dirty = True  # Keep the partial text in this browser's draft.
             self._show_assistant_text(stopped_reply)
             try:
-                chats.save_turn(self.user, self.chat_id, None if regenerate else text, stopped_reply)
+                chats.save_turn(self.user, self.chat_id, None if regenerate else text, stopped_reply, note=True)
             except GrimoireError as error:
                 self._show_error(error.user_message)
             self._set_busy(False)
@@ -724,6 +726,8 @@ def register() -> None:
         user = current_user()
         if user is None:
             return RedirectResponse("/login")
+        if user.must_change_password:
+            return RedirectResponse("/password")
         touch()  # Opening the page counts as activity.
         workspace = Workspace(user)
         workspace.build()

@@ -5,7 +5,7 @@ import secrets
 from nicegui import ui
 
 from core.config import settings
-from subsystems.s1_presentation.pages import admin, login, status, workspace
+from subsystems.s1_presentation.pages import admin, login, password, status, workspace
 from subsystems.s2_gateway.orchestrator import startup
 from subsystems.s5_records.privacy import install_log_masking
 
@@ -14,6 +14,21 @@ def prepare_folders() -> None:
     """Create the git-ignored data, exports and uploads folders if they do not exist."""
     for folder in (settings.data_dir, settings.exports_dir, settings.uploads_dir):
         folder.mkdir(parents=True, exist_ok=True)
+
+
+def proxy_options() -> dict:
+    """Extra server options when Grimoire runs behind an HTTPS reverse proxy (see the README).
+
+    Cookies are then sent over HTTPS only, and the visitor's real address is taken from the proxy's
+    X-Forwarded-For header, so login lockout still works per computer instead of per proxy.
+    """
+    if not settings.behind_https_proxy:
+        return {}
+    return {
+        "session_middleware_kwargs": {"https_only": True, "same_site": "lax"},
+        "proxy_headers": True,
+        "forwarded_allow_ips": "127.0.0.1",  # Trust forwarded addresses only from a proxy on this computer.
+    }
 
 
 def storage_secret() -> str:
@@ -30,6 +45,7 @@ for startup_message in startup():
 login.register()
 workspace.register()
 admin.register()
+password.register()
 status.register()
 
 if __name__ in {"__main__", "__mp_main__"}:
@@ -41,6 +57,7 @@ if __name__ in {"__main__", "__mp_main__"}:
             storage_secret=storage_secret(),
             reload=False,
             show=False,
+            **proxy_options(),
         )
     except KeyboardInterrupt:
         print("Grimoire stopped.")  # Ctrl+C: exit quietly instead of printing a traceback.

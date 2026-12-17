@@ -95,6 +95,7 @@ async def generate(
     current_document: str = "",
     current_template_id: str | None = None,
     language: str = "English",
+    ai_document: str = "",
 ) -> AsyncIterator[GatewayEvent]:
     """Run one chat turn through the AI loop, masking NRICs and turning failures into ErrorEvents."""
     if not user_message.strip():
@@ -113,6 +114,8 @@ async def generate(
         current_template_id=current_template_id,
         language=language if language in SUPPORTED_LANGUAGES else "English",
         context_tokens=settings.ollama_num_ctx,
+        user_texts=[mask_nric(m["content"]) for m in (history or []) if m["role"] == "user"],
+        ai_document=mask_nric(ai_document),
     )
     try:
         async for event in run_generation(get_provider(), request):
